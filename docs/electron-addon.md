@@ -20,9 +20,10 @@ RustPin 的截图内核（`rustpin-core` + `rustpin-capture`）被编译成 Node
 | macOS Intel | `x86_64-apple-darwin` | `rustpin.darwin-x64.node` | macos-13 | macOS 12+，需屏幕录制权限 |
 | macOS Apple Silicon | `aarch64-apple-darwin` | `rustpin.darwin-arm64.node` | macos-14 | macOS 12+，同上 |
 
-> darwin 两个产物默认不在 push 流水线里构建（拿不到托管 macOS runner），
-> 需要时设仓库变量 `RUSTPIN_BUILD_MACOS=true`，或在 Mac 上 `npm run build:native`，
-> 详见 `docs/cross-build.md` 第 3 节。
+> darwin 两个产物默认不在 push 流水线里构建（本账号拿不到托管 macOS runner），
+> 需要时设仓库变量 `RUSTPIN_BUILD_MACOS=true`，或在 Mac 上 `npm run build:native`；
+> **没有 Apple Silicon Mac 时**见第五节前的「没有 Apple Silicon Mac 时怎么出 darwin 产物」，
+> 也可看 `docs/cross-build.md` 第 3 节。
 | Linux x64 | `x86_64-unknown-linux-gnu` | `rustpin.linux-x64-gnu.node` | Debian bullseye 容器 | 实测 glibc ≥ 2.17 |
 | Linux arm64 | `aarch64-unknown-linux-gnu` | `rustpin.linux-arm64-gnu.node` | Debian bullseye arm64 容器 | 鲲鹏 / 飞腾 |
 | 龙芯 loongarch64 | `loongarch64-unknown-linux-gnu` | `rustpin.linux-loong64-gnu.node` | 自建 runner | 3A5000/3A6000 |
@@ -159,6 +160,52 @@ objdump -p rustpin.win32-x64-msvc.node | grep -iE "DLL Name|SubsystemVersion"
    都是弱符号，老系统上会自动降级（见 `docs/cross-build.md` 第 4 节）。
 3. `vsync`/合成器关闭时抓取结果可能包含残影，属 X11 的既有行为。
 4. `loongarch64`、`mips64el` 走自建 runner；`mips64el` 是 Tier 3 目标，需要 nightly + `-Z build-std`。
+
+### 没有 Apple Silicon Mac 时怎么出 darwin 产物
+
+macOS 的 `.node` 只能在 macOS 上链接（需要 Apple 的链接器与 SDK，`osxcross` 那类方案
+要拷 SDK，授权不明，不建议给正式产物用）。所以要么有台 Mac，要么借一台。三条路：
+
+| 方案 | 能出什么 | 代价 | 适合 |
+| --- | --- | --- | --- |
+| 租按小时的 macOS 云主机 | arm64 + x64 | 按时计费（量级几美元/小时，AWS 的 Mac 实例有最短 24h 计费，以官网为准） | 一次性出包、发版前 |
+| GitHub 托管 `macos-14`（arm64） | arm64 + x64 | 免费，但本账号排不到队（job 0 步 cancelled） | 碰运气重试 |
+| 只发 `darwin-x64`，Apple Silicon 走 Rosetta | x64 | 无需 Mac | 临时过渡 |
+
+**只发 x64 的注意点**：`.node` 的架构必须与宿主 Electron 一致。
+Apple Silicon 上安装 x64 版 Electron（`npm i electron --arch=x64`，或 electron-builder 加 `--x64`）
+时 `process.arch === 'x64'`，加载 `rustpin.darwin-x64.node` 正常；但 arm64 版 Electron
+加载它一定会失败。所以这条路的代价是：**Apple Silicon 用户必须装 x64 版本**。
+
+这个场景下示例代码会给出明确提示而不是一句 `MODULE_NOT_FOUND`：
+
+```
+未找到 RustPin 原生模块（darwin-arm64），请先执行 npm run build:native。
+发现其他架构的产物：rustpin.darwin-x64.node
+当前是 Apple Silicon（arm64），但只有 x64 产物。三种选择：
+  1) 用 x64 版 Electron（自动走 Rosetta）加载它…
+  2) 在任意 Apple Silicon Mac 上 npm run build:native 生成 darwin-arm64；
+  3) 租一台按小时的 macOS 云主机构建。
+```
+
+**云 Mac 上的构建步骤**（arm64 机器可以同时出两个架构）：
+
+```bash
+xcode-select --install
+curl https://sh.rustup.rs -sSf | sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+cd RustPin/examples/electron && npm install
+npm run build:native                                          # darwin-arm64
+CARGO_BUILD_TARGET=x86_64-apple-darwin npm run build:native    # darwin-x64
+
+# 两个产物都在 ../../artifacts/，校验后拷回本地
+otool -l ../../artifacts/rustpin.darwin-arm64.node | grep -A4 LC_BUILD_VERSION   # minos 12.0
+```
+
+拿到 `artifacts/rustpin.darwin-*.node` 和同名 `.sha256` 后，在 GitHub Release 页面
+「Edit → Attach binaries」直接拖上去即可，不需要改 CI。
+
 
 ## 五、性能（参考值）
 
