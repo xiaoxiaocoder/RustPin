@@ -27,6 +27,7 @@
 - 新增 `docs/electron-addon.md`（接入、API、平台差异、性能与排错）、`docs/cross-build.md`（交叉编译、glibc 基线、自建 runner）、`docs/roadmap-addon.md`（OCR / 录屏 / Wayland 等待办）。
 
 ### 🧭 已知限制
+- macOS 产物部署目标钉在 **12.0（Monterey）**，macOS 11 及以下不可用（`otool -l` 的 `minos` 已由 CI 校验）。
 - 纯 Wayland 会话暂不支持（需 `xdg-desktop-portal`）；Windows 7 仅 GDI 路径（DXGI 需要 Win8+）；`.node` 不含托盘、全局快捷键、贴图、OCR 与录屏。
 
 ## [v0.4.1] - 2026-12-15 — 快捷键录制、长截图流畅度与图标细节修复

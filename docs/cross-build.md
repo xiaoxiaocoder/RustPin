@@ -9,8 +9,11 @@
 cargo build --profile node-release -p rustpin-napi --target x86_64-pc-windows-msvc
 
 # macOS（需要 macOS 主机 + Xcode Command Line Tools）
-cargo build --profile node-release -p rustpin-napi --target aarch64-apple-darwin
-cargo build --profile node-release -p rustpin-napi --target x86_64-apple-darwin
+# 最低支持 macOS 12（Monterey），务必带上部署目标，否则默认值随工具链漂移
+MACOSX_DEPLOYMENT_TARGET=12.0 \
+  cargo build --profile node-release -p rustpin-napi --target aarch64-apple-darwin
+MACOSX_DEPLOYMENT_TARGET=12.0 \
+  cargo build --profile node-release -p rustpin-napi --target x86_64-apple-darwin
 
 # Linux x64 / arm64
 cargo build --profile node-release -p rustpin-napi --target x86_64-unknown-linux-gnu
@@ -45,7 +48,24 @@ node scripts/package-native.mjs --target x86_64-unknown-linux-gnu --suffix linux
 
 这些是**只对 Win7 产物**生效的妥协；桌面 App 仍然用最新 stable，不受影响。
 
-## 3. glibc 基线
+## 3. macOS 最低版本（12 / Monterey）
+
+`.node` 与桌面程序不同：它是被宿主 Electron 直接 `dlopen` 的动态库，加载阶段就会校验
+`LC_BUILD_VERSION` 的 `minos`。rustc 的默认部署目标是 **x86_64 = 10.12、aarch64 = 11.0**，
+一旦宿主机的系统版本低于该值，Node 会直接报
+`dlopen ... mach-o file, but is an incompatible architecture` 或进程秒退。
+
+因此构建时必须显式指定：
+
+```bash
+export MACOSX_DEPLOYMENT_TARGET=12.0
+```
+
+- CI 的 macOS job 在 `env` 里钉住了 12.0，并在打包后用 `otool -l` 校验 `minos == 12.0`；
+- `examples/electron/scripts/build-native.mjs` 在 macOS 上会自动补这个变量；
+- 目标系统低于 12 时只能放弃 arm64（Apple Silicon 最低就是 11，且 12 以下已停止安全更新）。
+
+## 4. glibc 基线
 
 信创终端（麒麟 V10、统信 UOS）普遍是 glibc 2.28 ~ 2.31，而 Ubuntu 22.04 是 2.35。
 CI 的 Linux job 因此在 `rust:bullseye`（Debian 11，glibc 2.31）容器里构建：
@@ -65,7 +85,7 @@ container: rust:bullseye
 objdump -T rustpin.linux-x64-gnu.node | grep -o 'GLIBC_[0-9.]*' | sort -V | tail -3
 ```
 
-## 4. 自建 runner（loongarch64 / mips64el）
+## 5. 自建 runner（loongarch64 / mips64el）
 
 GitHub 托管 runner 没有这些架构，需要在目标机器（或同架构机器）上注册：
 
@@ -88,7 +108,7 @@ tar xzf actions-runner-linux-<arch>.tar.gz
 - 机器上需要有 `mips64el-linux-gnuabi64-gcc` 作为链接器（`apt install gcc-mips64el-linux-gnuabi64`）。
 - 也可以在 x86 上用 `qemu-mips64el` + 交叉工具链，但编译速度会慢一个数量级。
 
-## 5. 本地模拟 CI
+## 6. 本地模拟 CI
 
 ```bash
 # 与 CI 相同的 Linux 构建（glibc 2.31）
@@ -101,7 +121,7 @@ docker run --rm -v "$PWD":/w -w /w rust:bullseye \
 npm --prefix examples/electron test
 ```
 
-## 6. 产物命名约定
+## 7. 产物命名约定
 
 `rustpin.<platform>-<arch>-<abi>.node`，与 napi-rs 生态一致，便于将来接 `@napi-rs/cli` 或
 按 `optionalDependencies` 分发子包：

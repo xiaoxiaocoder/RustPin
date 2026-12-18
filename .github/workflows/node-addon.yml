@@ -100,6 +100,10 @@ jobs:
     name: ${{ matrix.artifact }}
     runs-on: ${{ matrix.os }}
     continue-on-error: true
+    # 最低支持 macOS 12（Monterey）：显式钉住部署目标，
+    # 否则 aarch64 默认 11.0、x86_64 默认 10.12，会随工具链变化而漂移。
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
     permissions:
       contents: read
     strategy:
@@ -131,6 +135,14 @@ jobs:
 
       - name: Package artifact
         run: node scripts/package-native.mjs --target ${{ matrix.target }} --suffix ${{ matrix.artifact }}
+
+      - name: Verify deployment target (macOS 12)
+        run: |
+          file="artifacts/rustpin.${{ matrix.artifact }}.node"
+          otool -l "$file" | grep -A5 LC_BUILD_VERSION
+          minos=$(otool -l "$file" | awk '/LC_BUILD_VERSION/{f=1;next} f&&/minos/{print $2; exit}')
+          echo "minos=$minos"
+          [ "$minos" = "12.0" ] || { echo "::error::期望 minos=12.0（macOS 12），实际 $minos"; exit 1; }
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

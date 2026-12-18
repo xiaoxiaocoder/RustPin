@@ -20,6 +20,12 @@ const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
 // native.js 是 CommonJS，用 createRequire 取它的 artifactSuffix
 const { artifactSuffix } = require('../native.js');
 
+// macOS 最低支持 12（Monterey），与 CI 的 MACOSX_DEPLOYMENT_TARGET 保持一致；
+// 不设置的话 aarch64 默认 11.0、x86_64 默认 10.12，产物会在老系统上白屏/加载失败。
+if (process.platform === 'darwin' && !process.env.MACOSX_DEPLOYMENT_TARGET) {
+  process.env.MACOSX_DEPLOYMENT_TARGET = '12.0';
+}
+
 function main() {
   const args = ['build', '--profile', 'node-release', '-p', 'rustpin-napi'];
   const target = process.env.CARGO_BUILD_TARGET;

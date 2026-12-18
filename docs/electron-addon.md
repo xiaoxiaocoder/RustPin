@@ -17,8 +17,8 @@ RustPin 的截图内核（`rustpin-core` + `rustpin-capture`）被编译成 Node
 | --- | --- | --- | --- | --- |
 | Windows x64 | `x86_64-pc-windows-msvc` | `rustpin.win32-x64-msvc.node` | windows-2022 + Rust 1.77.2 | Win7 SP1+ 可用 |
 | Windows x86 | `i686-pc-windows-msvc` | `rustpin.win32-ia32-msvc.node` | windows-2022 + Rust 1.77.2 | 32 位 Electron 22 |
-| macOS Intel | `x86_64-apple-darwin` | `rustpin.darwin-x64.node` | macos-13 | 需屏幕录制权限 |
-| macOS Apple Silicon | `aarch64-apple-darwin` | `rustpin.darwin-arm64.node` | macos-14 | 同上 |
+| macOS Intel | `x86_64-apple-darwin` | `rustpin.darwin-x64.node` | macos-13 | macOS 12+，需屏幕录制权限 |
+| macOS Apple Silicon | `aarch64-apple-darwin` | `rustpin.darwin-arm64.node` | macos-14 | macOS 12+，同上 |
 | Linux x64 | `x86_64-unknown-linux-gnu` | `rustpin.linux-x64-gnu.node` | Debian bullseye 容器 | glibc ≥ 2.31 |
 | Linux arm64 | `aarch64-unknown-linux-gnu` | `rustpin.linux-arm64-gnu.node` | Debian bullseye arm64 容器 | 鲲鹏 / 飞腾 |
 | 龙芯 loongarch64 | `loongarch64-unknown-linux-gnu` | `rustpin.linux-loong64-gnu.node` | 自建 runner | 3A5000/3A6000 |
@@ -120,6 +120,9 @@ ctx.putImageData(new ImageData(rgba, image.width, image.height), 0, 0);
 
 ### macOS
 
+0. **最低 macOS 12（Monterey）**。构建时必须设 `MACOSX_DEPLOYMENT_TARGET=12.0`
+   （CI 已钉住并校验 `minos`；`npm run build:native` 在 macOS 上会自动补）。
+   检查现成产物：`otool -l rustpin.darwin-arm64.node | grep -A4 LC_BUILD_VERSION`。
 1. 必须在「系统设置 → 隐私与安全性 → 屏幕录制」里授权应用，否则 `CGDisplayCreateImage`
    返回 `NULL`，模块会抛 `PermissionDenied`。开发期每次重编译 Electron 都可能需要重新授权。
 2. 未签名/未公证的 Electron 应用在分发给用户后，权限弹窗可能不出现，需要代码签名。
