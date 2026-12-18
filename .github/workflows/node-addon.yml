@@ -94,8 +94,12 @@ jobs:
           retention-days: 14
 
   build-macos:
+    # macOS 托管 runner 由 GitHub 分配，公共仓库排队/额度紧张时可能直接 cancel（0 步、无日志）。
+    # 用 continue-on-error 避免它把 Windows/Linux 的流水线一起判红；缺的 darwin 产物可在
+    # 真机上 npm run build:native 补，命令见 docs/cross-build.md。
     name: ${{ matrix.artifact }}
     runs-on: ${{ matrix.os }}
+    continue-on-error: true
     permissions:
       contents: read
     strategy:
@@ -237,7 +241,9 @@ jobs:
 
   release:
     name: attach addons to release
-    if: startsWith(github.ref, 'refs/tags/v')
+    # always()：macOS runner 拿不到时也要把已有的 win/linux 产物发出去，
+    # 下面会打印缺失清单，避免「悄悄少一个架构」。
+    if: always() && startsWith(github.ref, 'refs/tags/v')
     needs: [build-windows, build-macos, build-linux]
     runs-on: ubuntu-latest
     permissions:
@@ -250,7 +256,11 @@ jobs:
           merge-multiple: true
 
       - name: List
-        run: ls -lh artifacts
+        run: |
+          ls -lh artifacts
+          for suffix in win32-x64-msvc win32-ia32-msvc darwin-x64 darwin-arm64 linux-x64-gnu linux-arm64-gnu; do
+            [ -f "artifacts/rustpin.$suffix.node" ] || echo "::warning::缺少 rustpin.$suffix.node（对应构建 job 未成功）"
+          done
 
       - name: Publish to GitHub Release
         uses: softprops/action-gh-release@v2
