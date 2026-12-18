@@ -168,7 +168,8 @@ macOS 的 `.node` 只能在 macOS 上链接（需要 Apple 的链接器与 SDK�
 
 | 方案 | 能出什么 | 代价 | 适合 |
 | --- | --- | --- | --- |
-| 租按小时的 macOS 云主机 | arm64 + x64 | 按时计费（量级几美元/小时，AWS 的 Mac 实例有最短 24h 计费，以官网为准） | 一次性出包、发版前 |
+| 任一 Mac（含 Intel）、Xcode ≥ 12.2 | arm64 + x64 | 0 | 最省事，Intel Mac 也能交叉编译 arm64 |
+| 租按小时的 macOS 云主机 | arm64 + x64 | 按时计费（量级几美元/小时，AWS 的 Mac 实例有最短 24h 计费，以官网为准） | 手上完全没有 Mac 时 |
 | GitHub 托管 `macos-14`（arm64） | arm64 + x64 | 免费，但本账号排不到队（job 0 步 cancelled） | 碰运气重试 |
 | 只发 `darwin-x64`，Apple Silicon 走 Rosetta | x64 | 无需 Mac | 临时过渡 |
 
@@ -188,7 +189,7 @@ Apple Silicon 上安装 x64 版 Electron（`npm i electron --arch=x64`，或 ele
   3) 租一台按小时的 macOS 云主机构建。
 ```
 
-**云 Mac 上的构建步骤**（arm64 机器可以同时出两个架构）：
+**Mac 上的构建步骤**（Intel 或 Apple Silicon 都能出两个架构；Intel 只能编译 arm64、不能运行它）：
 
 ```bash
 xcode-select --install

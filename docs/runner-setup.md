@@ -19,8 +19,9 @@ Actions 流水线，产出对应的 `rustpin.*.node`。
 | `linux-loong64-gnu` | **x86_64 机器即可** | `self-hosted,linux,loongarch64` | 交叉编译 |
 | `linux-mips64el-gnu` | **x86_64 机器即可** | `self-hosted,linux,mips64el` | 交叉编译（nightly） |
 
-型号提醒：Intel Mac 编译不出 `darwin-arm64`（缺 arm64 版 SDK 组件时链不上），
-所以 macOS 侧优先用 M 系列机器。
+型号提醒：**Intel Mac 也能出 `darwin-arm64`**——Xcode 12.2 起 SDK 自带 arm64 slice，
+`rustup target add aarch64-apple-darwin` 后即可交叉编译（只能编译、不能在本机运行）。
+用 Intel Mac 当 runner 时，标签写 `self-hosted,macOS,X64`，两个 target 都跑得出来。
 
 ---
 
