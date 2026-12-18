@@ -2,55 +2,63 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
-    #[cfg(target_os = "windows")]
-    {
-        let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
-        let assets_dir = manifest_dir.join("../../assets");
-        let manifest = assets_dir.join("app.manifest");
-        let rc_file = assets_dir.join("app.rc");
-        let icon_file = assets_dir.join("icon.ico");
+    // 注意：build.rs 里的 `cfg(target_os)` 是**宿主**平台，交叉编译（例如在 Linux/CI
+    // 上产出 Windows 产物）时会判断错误，因此统一读 Cargo 注入的目标平台变量。
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
 
-        println!("cargo:rerun-if-changed={}", manifest.display());
-        println!("cargo:rerun-if-changed={}", rc_file.display());
-        println!("cargo:rerun-if-changed={}", icon_file.display());
+    let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let assets_dir = manifest_dir.join("../../assets");
+    let manifest = assets_dir.join("app.manifest");
+    let rc_file = assets_dir.join("app.rc");
+    let icon_file = assets_dir.join("icon.ico");
 
-        if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
-            println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
-            println!("cargo:rustc-link-arg=/MANIFESTINPUT:{}", manifest.display());
+    println!("cargo:rerun-if-changed={}", manifest.display());
+    println!("cargo:rerun-if-changed={}", rc_file.display());
+    println!("cargo:rerun-if-changed={}", icon_file.display());
 
-            // 将按需使用的重型图形、多媒体、网络与对话框系统 DLL 设为延迟加载，
-            // 降低静默常驻托盘时的初始内存占用与冷启动时间。
-            const DELAYLOAD_DLLS: &[&str] = &[
-                "d2d1.dll",
-                "d3d11.dll",
-                "dxgi.dll",
-                "dwrite.dll",
-                "mfplat.dll",
-                "mfreadwrite.dll",
-                "winhttp.dll",
-                "comdlg32.dll",
-                "imm32.dll",
-            ];
-            println!("cargo:rustc-link-lib=delayimp");
-            println!("cargo:rustc-link-arg-bin=rustpin=/IGNORE:4199");
-            for dll in DELAYLOAD_DLLS {
-                println!("cargo:rustc-link-arg-bin=rustpin=/DELAYLOAD:{dll}");
-            }
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
+        return;
+    }
 
-            if rc_file.exists() && icon_file.exists() {
-                embed_icon_resource(&rc_file);
-            }
+    println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+    println!("cargo:rustc-link-arg=/MANIFESTINPUT:{}", manifest.display());
+
+    // 将按需使用的重型图形、多媒体、网络与对话框系统 DLL 设为延迟加载，
+    // 降低静默常驻托盘时的初始内存占用与冷启动时间。
+    const DELAYLOAD_DLLS: &[&str] = &[
+        "d2d1.dll",
+        "d3d11.dll",
+        "dxgi.dll",
+        "dwrite.dll",
+        "mfplat.dll",
+        "mfreadwrite.dll",
+        "winhttp.dll",
+        "comdlg32.dll",
+        "imm32.dll",
+    ];
+    println!("cargo:rustc-link-lib=delayimp");
+    println!("cargo:rustc-link-arg-bin=rustpin=/IGNORE:4199");
+    for dll in DELAYLOAD_DLLS {
+        println!("cargo:rustc-link-arg-bin=rustpin=/DELAYLOAD:{dll}");
+    }
+
+    if rc_file.exists() && icon_file.exists() {
+        match find_rc_exe() {
+            Some(rc_exe) => embed_icon_resource(&rc_exe, &rc_file),
+            None => println!(
+                "cargo:warning=未找到 rc.exe，跳过图标与版本资源嵌入（交叉编译时属预期行为）"
+            ),
         }
     }
 }
 
-#[cfg(target_os = "windows")]
-fn embed_icon_resource(rc_file: &Path) {
+fn embed_icon_resource(rc_exe: &Path, rc_file: &Path) {
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let res_file = out_dir.join("app.res");
 
-    let rc_exe = find_rc_exe().expect("无法找到 Windows SDK rc.exe，无法嵌入应用图标资源");
-    let status = Command::new(&rc_exe)
+    let status = Command::new(rc_exe)
         .arg("/nologo")
         .arg("/fo")
         .arg(&res_file)
@@ -62,7 +70,6 @@ fn embed_icon_resource(rc_file: &Path) {
     println!("cargo:rustc-link-arg={}", res_file.display());
 }
 
-#[cfg(target_os = "windows")]
 fn find_rc_exe() -> Option<PathBuf> {
     if Command::new("rc.exe").arg("/?").output().is_ok() {
         return Some(PathBuf::from("rc.exe"));
