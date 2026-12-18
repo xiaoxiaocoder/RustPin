@@ -2,7 +2,8 @@ use crate::color::Rgba;
 use crate::error::CoreError;
 use crate::geometry::{PhysicalPoint, PhysicalRect};
 
-/// 截屏帧缓冲，采用自顶向下的 32 位 BGRA 布局，直接对齐 DXGI 与 Win32 DIB 避免绘制时通道重排。
+/// 截屏帧缓冲，采用自顶向下的 32 位 BGRA 布局，直接对齐 DXGI / CGImage / X11 ZPixmap 的
+/// 32bpp 内存排布，避免绘制与跨平台传输时反复重排通道。
 #[derive(Debug, Clone)]
 pub struct CapturedFrame {
     pub bounds: PhysicalRect,
@@ -24,6 +25,14 @@ impl CapturedFrame {
         Ok(Self { bounds, bgra })
     }
 
+    /// 分配一帧全零的同尺寸缓冲，供多屏合成等场景复用。
+    pub fn zeroed(bounds: PhysicalRect) -> Result<Self, CoreError> {
+        let len = (bounds.width as usize)
+            .saturating_mul(bounds.height as usize)
+            .saturating_mul(4);
+        Self::new(bounds, vec![0u8; len])
+    }
+
     pub const fn width(&self) -> u32 {
         self.bounds.width
     }
@@ -32,11 +41,16 @@ impl CapturedFrame {
         self.bounds.height
     }
 
+    /// 行字节数（= width * 4），即 `CapturedFrame` 的紧密排布步长。
+    pub fn stride(&self) -> usize {
+        self.bounds.width as usize * 4
+    }
+
     pub fn row_bytes(&self, local_y: u32) -> Option<&[u8]> {
         if local_y >= self.bounds.height {
             return None;
         }
-        let stride = self.bounds.width as usize * 4;
+        let stride = self.stride();
         let start = local_y as usize * stride;
         Some(&self.bgra[start..start + stride])
     }
@@ -57,13 +71,37 @@ impl CapturedFrame {
         self.pixel_at_local((pt.x - self.bounds.x) as u32, (pt.y - self.bounds.y) as u32)
     }
 
+    /// 以 4 字节为步长遍历全部像素。
+    ///
+    /// 这里刻意使用 `chunks_exact` 而非 `as_chunks`：后者要求 Rust 1.88，
+    /// 而 Electron/Win7 用的 `.node` 需要用 1.77.2 工具链构建。
+    pub fn pixels(&self) -> impl Iterator<Item = [u8; 4]> + '_ {
+        self.bgra.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]])
+    }
+
+    /// 转为 RGBA8888（alpha 统一置 255，屏幕截图本身就是不透明内容）。
+    pub fn to_rgba8(&self) -> Vec<u8> {
+        let mut rgba = Vec::with_capacity(self.bgra.len());
+        self.write_rgba8_into(&mut rgba);
+        rgba
+    }
+
+    /// 把 BGRA 转换为 RGBA 覆盖写入 `out`，复用调用方缓冲区。
+    pub fn write_rgba8_into(&self, out: &mut Vec<u8>) {
+        out.clear();
+        out.reserve(self.bgra.len());
+        for pixel in self.bgra.chunks_exact(4) {
+            out.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
+        }
+    }
+
     pub fn crop_global(&self, rect: PhysicalRect) -> Option<Self> {
         let clipped = self.bounds.intersect(&rect)?;
         let src_x = (clipped.x - self.bounds.x) as usize;
         let src_y = (clipped.y - self.bounds.y) as usize;
         let dst_w = clipped.width as usize;
         let dst_h = clipped.height as usize;
-        let src_stride = self.bounds.width as usize * 4;
+        let src_stride = self.stride();
         let dst_stride = dst_w * 4;
 
         let mut out = vec![0u8; dst_stride * dst_h];
@@ -80,21 +118,44 @@ impl CapturedFrame {
         })
     }
 
-    pub fn encode_png(&self) -> Result<Vec<u8>, CoreError> {
-        let mut rgba = Vec::with_capacity(self.bgra.len());
-        for &[b, g, r, _] in self.bgra.as_chunks::<4>().0 {
-            rgba.extend_from_slice(&[r, g, b, 255]);
+    /// 把 `src` 按全局坐标叠加到当前帧，用于多屏逐屏采集后的合成。
+    ///
+    /// 返回是否有像素被写入。
+    pub fn blit(&mut self, src: &CapturedFrame) -> bool {
+        let Some(overlap) = self.bounds.intersect(&src.bounds) else {
+            return false;
+        };
+        let dst_stride = self.stride();
+        let src_stride = src.stride();
+        let copy_len = overlap.width as usize * 4;
+        for row in 0..overlap.height as usize {
+            let dy = (overlap.y - self.bounds.y) as usize + row;
+            let sy = (overlap.y - src.bounds.y) as usize + row;
+            let dx = (overlap.x - self.bounds.x) as usize * 4;
+            let sx = (overlap.x - src.bounds.x) as usize * 4;
+            let dst = dy * dst_stride + dx;
+            let start = sy * src_stride + sx;
+            self.bgra[dst..dst + copy_len].copy_from_slice(&src.bgra[start..start + copy_len]);
         }
+        true
+    }
 
+    pub fn encode_png(&self) -> Result<Vec<u8>, CoreError> {
         let mut out = Vec::new();
-        {
-            let mut encoder = png::Encoder::new(&mut out, self.width(), self.height());
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
-            let mut writer = encoder.write_header()?;
-            writer.write_image_data(&rgba)?;
-        }
+        self.encode_png_into(&mut out)?;
         Ok(out)
+    }
+
+    pub fn encode_png_into(&self, out: &mut Vec<u8>) -> Result<(), CoreError> {
+        let mut rgba = Vec::with_capacity(self.bgra.len());
+        self.write_rgba8_into(&mut rgba);
+
+        let mut encoder = png::Encoder::new(&mut *out, self.width(), self.height());
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header()?;
+        writer.write_image_data(&rgba)?;
+        Ok(())
     }
 
     /// 从内存中的 PNG 字节流解码还原为自顶向下 32 位 BGRA 帧（供历史记录与贴图压缩归档复用）。
@@ -110,23 +171,13 @@ impl CapturedFrame {
 
         match info.color_type {
             png::ColorType::Rgba => {
-                for (src, dst) in bytes
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .zip(bgra.as_chunks_mut::<4>().0.iter_mut())
-                {
-                    *dst = [src[2], src[1], src[0], src[3]];
+                for (src, dst) in bytes.chunks_exact(4).zip(bgra.chunks_exact_mut(4)) {
+                    dst.copy_from_slice(&[src[2], src[1], src[0], src[3]]);
                 }
             }
             png::ColorType::Rgb => {
-                for (src, dst) in bytes
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .zip(bgra.as_chunks_mut::<4>().0.iter_mut())
-                {
-                    *dst = [src[2], src[1], src[0], 255];
+                for (src, dst) in bytes.chunks_exact(3).zip(bgra.chunks_exact_mut(4)) {
+                    dst.copy_from_slice(&[src[2], src[1], src[0], 255]);
                 }
             }
             _ => return None,

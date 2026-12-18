@@ -1,3 +1,7 @@
+// 本项目 Windows 产物需支持 Win7，MSRV 固定为 1.77，因此不能用 `as_chunks`（需 1.88）。
+// 新版 clippy 会建议替换 `chunks_exact`，这里显式关闭该 lint。
+#![allow(clippy::chunks_exact_to_as_chunks)]
+
 pub mod color;
 pub mod error;
 pub mod frame;
