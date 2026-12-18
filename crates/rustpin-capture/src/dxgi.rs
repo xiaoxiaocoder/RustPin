@@ -344,21 +344,16 @@ fn blit_mapped_to_virtual(
                 };
                 let dst_start = (dst_y0 + row) * dst_stride + dst_x0 * 4;
                 let dst_row = &mut dst_bgra[dst_start..dst_start + copy_w * 4];
-                for (src_px, dst_px) in src_row
-                    .as_chunks::<8>()
-                    .0
-                    .iter()
-                    .zip(dst_row.as_chunks_mut::<4>().0.iter_mut())
-                {
+                for (src_px, dst_px) in src_row.chunks_exact(8).zip(dst_row.chunks_exact_mut(4)) {
                     let r = u16::from_le_bytes([src_px[0], src_px[1]]);
                     let g = u16::from_le_bytes([src_px[2], src_px[3]]);
                     let b = u16::from_le_bytes([src_px[4], src_px[5]]);
-                    *dst_px = [
+                    dst_px.copy_from_slice(&[
                         f16_hdr_to_srgb_u8(b),
                         f16_hdr_to_srgb_u8(g),
                         f16_hdr_to_srgb_u8(r),
                         255,
-                    ];
+                    ]);
                 }
             }
             Ok(())

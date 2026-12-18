@@ -55,6 +55,17 @@ impl Drop for OwnedBitmap {
 }
 
 pub fn capture_gdi(bounds: PhysicalRect) -> Result<CapturedFrame, CaptureError> {
+    capture_gdi_ex(bounds, false)
+}
+
+/// 与 [`capture_gdi`] 相同，但可以显式要求把系统鼠标光标合成进画面。
+///
+/// `.node` 原生模块走这条路径：只依赖 `user32` / `gdi32` 的 Win7 时代 API，
+/// 不触碰 DXGI Desktop Duplication（需要 Windows 8+），从而保证 Win7 可用。
+pub fn capture_gdi_ex(
+    bounds: PhysicalRect,
+    draw_cursor: bool,
+) -> Result<CapturedFrame, CaptureError> {
     if bounds.is_empty() {
         return Err(CaptureError::NoMonitors);
     }
@@ -102,6 +113,10 @@ pub fn capture_gdi(bounds: PhysicalRect) -> Result<CapturedFrame, CaptureError> 
         SelectObject(mem_dc.0, prev);
     }
     blit_result?;
+
+    if draw_cursor {
+        draw_system_cursor(mem_dc.0, bounds);
+    }
 
     let byte_len = (bounds.width as usize) * (bounds.height as usize) * 4;
     let mut bgra = vec![0u8; byte_len];

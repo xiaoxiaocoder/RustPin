@@ -17,5 +17,12 @@ windows = { workspace = true, features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
+    "Win32_Storage_Xps",
+    "Win32_System_LibraryLoader",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+# 信创终端基本都是 X11 会话；x11rb 是纯 Rust 的 X11 协议实现，
+# 交叉编译 loongarch64 / mips64el 时不需要目标机的 libX11 开发包。
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", features = ["randr"] }
