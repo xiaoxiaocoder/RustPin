@@ -1,0 +1,255 @@
+name: Node Addon
+
+# 为 Electron 产出 `.node` 原生模块：
+#   win32-x64-msvc / win32-ia32-msvc（Rust 1.77.2，兼容 Windows 7）
+#   darwin-x64 / darwin-arm64
+#   linux-x64-gnu / linux-arm64-gnu（Debian bullseye 容器，glibc 2.31 基线）
+# 信创 loongarch64 / mips64el 见 node-addon-xinchuang.yml（自建 runner）。
+
+on:
+  push:
+    branches: [dev, main, "feat/**", "release/**"]
+    tags: ["v*"]
+    paths:
+      - "crates/rustpin-core/**"
+      - "crates/rustpin-capture/**"
+      - "crates/rustpin-napi/**"
+      - "examples/electron/**"
+      - "scripts/package-native.mjs"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/node-addon.yml"
+  pull_request:
+    branches: [dev, main, "release/**"]
+    paths:
+      - "crates/rustpin-core/**"
+      - "crates/rustpin-capture/**"
+      - "crates/rustpin-napi/**"
+      - "examples/electron/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/node-addon.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: node-addon-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-windows:
+    # Win7 可用性依赖两点：Rust 停在 1.77.2（1.78 起 std 要求 Windows 10），
+    # 并且原生模块只调用 GDI/user32 这些老 API（DXGI 复制在 Win8 才有）。
+    name: ${{ matrix.artifact }}
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - artifact: win32-x64-msvc
+            target: x86_64-pc-windows-msvc
+          - artifact: win32-ia32-msvc
+            target: i686-pc-windows-msvc
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust 1.77.2 (last Windows 7 compatible)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.77.2"
+          targets: ${{ matrix.target }}
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: node-addon-${{ matrix.artifact }}-rust1772
+
+      # cargo 1.77 只认 lockfile v3；现代 cargo 在依赖变动后会写成 v4。
+      - name: Normalize lockfile for legacy toolchain
+        shell: pwsh
+        run: |
+          $content = Get-Content -LiteralPath Cargo.lock -Raw
+          $content = $content -replace "(?m)^version = 4`$", "version = 3"
+          Set-Content -LiteralPath Cargo.lock -Value $content -NoNewline -Encoding utf8
+
+      - name: Build addon
+        run: cargo build --profile node-release -p rustpin-napi --target ${{ matrix.target }} --locked
+
+      - name: Package artifact
+        run: node scripts/package-native.mjs --target ${{ matrix.target }} --suffix ${{ matrix.artifact }}
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustpin-${{ matrix.artifact }}
+          path: |
+            artifacts/rustpin.${{ matrix.artifact }}.node
+            artifacts/rustpin.${{ matrix.artifact }}.node.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+  build-macos:
+    name: ${{ matrix.artifact }}
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - artifact: darwin-x64
+            os: macos-13
+            target: x86_64-apple-darwin
+          - artifact: darwin-arm64
+            os: macos-14
+            target: aarch64-apple-darwin
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: node-addon-${{ matrix.artifact }}
+
+      - name: Build addon
+        run: cargo build --profile node-release -p rustpin-napi --target ${{ matrix.target }} --locked
+
+      - name: Package artifact
+        run: node scripts/package-native.mjs --target ${{ matrix.target }} --suffix ${{ matrix.artifact }}
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustpin-${{ matrix.artifact }}
+          path: |
+            artifacts/rustpin.${{ matrix.artifact }}.node
+            artifacts/rustpin.${{ matrix.artifact }}.node.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+  build-linux:
+    # 用 Debian bullseye（glibc 2.31）容器构建：信创发行版（麒麟 V10、统信 UOS）
+    # 普遍是 glibc 2.28~2.31，直接跑 ubuntu-22.04 产物会报 GLIBC_2.34 not found。
+    name: ${{ matrix.artifact }}
+    runs-on: ${{ matrix.os }}
+    container: rust:bullseye
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - artifact: linux-x64-gnu
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - artifact: linux-arm64-gnu
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install git / node for checkout & packaging
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git curl nodejs
+
+      - name: Show toolchain
+        run: |
+          rustc --version
+          cargo --version
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: node-addon-${{ matrix.artifact }}
+
+      - name: Build addon
+        run: cargo build --profile node-release -p rustpin-napi --target ${{ matrix.target }} --locked
+
+      - name: Package artifact
+        run: node scripts/package-native.mjs --target ${{ matrix.target }} --suffix ${{ matrix.artifact }}
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustpin-${{ matrix.artifact }}
+          path: |
+            artifacts/rustpin.${{ matrix.artifact }}.node
+            artifacts/rustpin.${{ matrix.artifact }}.node.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+  smoke-linux:
+    name: smoke-linux-x64
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: node-addon-smoke-linux
+
+      - name: Build addon
+        run: cargo build --profile node-release -p rustpin-napi
+
+      - name: Run Rust unit tests
+        run: cargo test -p rustpin-core -p rustpin-capture -p rustpin-napi
+
+      - name: Install X11 test tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb x11-utils
+
+      - name: Node smoke test under Xvfb
+        run: |
+          node -v
+          Xvfb :99 -screen 0 1024x768x24 &
+          sleep 1
+          export DISPLAY=:99
+          # 弹一个纯色窗口，验证 BGRA 通道顺序而不只是尺寸
+          xmessage -bg '#3366CC' -fg '#3366CC' -geometry 400x300+0+0 ' ' &
+          sleep 1
+          RUSTPIN_SMOKE_SAMPLE=20,20 RUSTPIN_SMOKE_EXPECT_BGRA=204,102,51 \
+            node examples/electron/test/smoke.js
+
+  release:
+    name: attach addons to release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-windows, build-macos, build-linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download addon artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: List
+        run: ls -lh artifacts
+
+      - name: Publish to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/rustpin.*.node
+            artifacts/rustpin.*.node.sha256
+          fail_on_unmatched_files: true

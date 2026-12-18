@@ -1,0 +1,91 @@
+name: Node Addon (信创)
+
+# 信创 CPU 架构的 `.node` 构建。GitHub 托管 runner 没有 loongarch64 / mips64el 机器，
+# 因此这里走**自建 runner**（runner label 分别打 `loongarch64` / `mips64el`）。
+#
+# 自建 runner 准备方式见 docs/cross-build.md，最简单的两条命令：
+#   ./config.sh --url https://github.com/<owner>/RustPin --token <token> --labels linux,loongarch64
+#   ./run.sh --once
+#
+# mips64el-unknown-linux-gnuabi64 目前是 Rust 的 Tier 3 目标，必须 nightly + build-std。
+
+on:
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: 要构建的目标
+        type: choice
+        default: all
+        options: [all, loongarch64, mips64el]
+
+concurrency:
+  group: node-addon-xinchuang-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  loongarch64:
+    name: linux-loong64-gnu
+    if: ${{ github.event.inputs.targets == 'all' || github.event.inputs.targets == 'loongarch64' }}
+    runs-on: [self-hosted, linux, loongarch64]
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          rustc --version
+          cargo --version
+          uname -m
+
+      - name: Build addon（原生编译，无需交叉工具链）
+        run: cargo build --profile node-release -p rustpin-napi --target loongarch64-unknown-linux-gnu
+
+      - name: Package artifact
+        run: node scripts/package-native.mjs --target loongarch64-unknown-linux-gnu --suffix linux-loong64-gnu
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustpin-linux-loong64-gnu
+          path: |
+            artifacts/rustpin.linux-loong64-gnu.node
+            artifacts/rustpin.linux-loong64-gnu.node.sha256
+          if-no-files-found: error
+
+  mips64el:
+    name: linux-mips64el-gnu
+    if: ${{ github.event.inputs.targets == 'all' || github.event.inputs.targets == 'mips64el' }}
+    runs-on: [self-hosted, linux, mips64el]
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install nightly + rust-src (Tier 3 目标需要 build-std)
+        run: |
+          rustup toolchain install nightly --profile minimal --component rust-src
+          rustc +nightly --version
+
+      - name: Build addon
+        run: |
+          cargo +nightly build --profile node-release -p rustpin-napi \
+            --target mips64el-unknown-linux-gnuabi64 \
+            -Z build-std=std,panic_abort
+
+      - name: Package artifact
+        run: node scripts/package-native.mjs --target mips64el-unknown-linux-gnuabi64 --suffix linux-mips64el-gnu
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustpin-linux-mips64el-gnu
+          path: |
+            artifacts/rustpin.linux-mips64el-gnu.node
+            artifacts/rustpin.linux-mips64el-gnu.node.sha256
+          if-no-files-found: error
