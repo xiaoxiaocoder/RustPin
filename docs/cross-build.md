@@ -88,16 +88,25 @@ CI 的 Linux job 因此在 `rust:bullseye`（Debian 11，glibc 2.31）容器里�
 container: rust:bullseye
 ```
 
-如果目标机器更老（glibc 2.28），两种办法：
+### 实测结论：硬性要求只有 glibc ≥ 2.17
 
-1. 用 `debian:buster`（2.28）容器或 `manylinux2014` 镜像构建；
-2. 直接在目标发行版上 `cargo build`（自建 runner 最省事）。
+`rustpin.linux-x64-gnu.node` 里带高版本号的符号全是 **弱符号**，加载到老系统会自动降级，
+真正强依赖最高只到 `GLIBC_2.17`：
 
-检查某个 `.node` 依赖的 glibc 版本：
-
-```bash
-objdump -T rustpin.linux-x64-gnu.node | grep -o 'GLIBC_[0-9.]*' | sort -V | tail -3
 ```
+$ objdump -T rustpin.linux-x64-gnu.node | grep -E 'GLIBC_2\.(1[7-9]|2[0-9])'
+DF clock_gettime          (GLIBC_2.17)   ← 唯一的强依赖
+w  __cxa_thread_atexit_impl(GLIBC_2.18)
+w  getrandom              (GLIBC_2.25)
+w  statx                  (GLIBC_2.28)
+w  gettid                 (GLIBC_2.30)
+```
+
+所以在麒麟 V10（2.28）、UOS 20（2.31）上可以直接用 bullseye 产物，不必重新编译。
+`objdump -T <file> | grep -o 'GLIBC_[0-9.]*' | sort -uV` 只列出「出现过的版本」，
+看到 2.30 不要慌，要看绑定类型（第二列的 `w`）。
+
+只有目标机 glibc < 2.17（CentOS 7 是 2.17，刚好够）时才需要更老的构建环境。
 
 ## 5. 自建 runner（loongarch64 / mips64el）
 

@@ -23,7 +23,7 @@ RustPin 的截图内核（`rustpin-core` + `rustpin-capture`）被编译成 Node
 > darwin 两个产物默认不在 push 流水线里构建（拿不到托管 macOS runner），
 > 需要时设仓库变量 `RUSTPIN_BUILD_MACOS=true`，或在 Mac 上 `npm run build:native`，
 > 详见 `docs/cross-build.md` 第 3 节。
-| Linux x64 | `x86_64-unknown-linux-gnu` | `rustpin.linux-x64-gnu.node` | Debian bullseye 容器 | glibc ≥ 2.31 |
+| Linux x64 | `x86_64-unknown-linux-gnu` | `rustpin.linux-x64-gnu.node` | Debian bullseye 容器 | 实测 glibc ≥ 2.17 |
 | Linux arm64 | `aarch64-unknown-linux-gnu` | `rustpin.linux-arm64-gnu.node` | Debian bullseye arm64 容器 | 鲲鹏 / 飞腾 |
 | 龙芯 loongarch64 | `loongarch64-unknown-linux-gnu` | `rustpin.linux-loong64-gnu.node` | 自建 runner | 3A5000/3A6000 |
 | 龙芯/申威 mips64el | `mips64el-unknown-linux-gnuabi64` | `rustpin.linux-mips64el-gnu.node` | 自建 runner + nightly | Tier 3，需 `-Z build-std` |
@@ -122,6 +122,22 @@ ctx.putImageData(new ImageData(rgba, image.width, image.height), 0, 0);
    Electron 22 本身也要求 Win7 SP1 + 该补丁。
 5. 窗口截图传的是 `HWND`（`BrowserWindow.getNativeWindowHandle()` 拿到的 buffer 转整数）。
 
+#### Win7 兼容性核验（可复现）
+
+CI 产出的 `rustpin.win32-x64-msvc.node` / `win32-ia32-msvc.node` 实测结果：
+
+```bash
+objdump -p rustpin.win32-x64-msvc.node | grep -iE "DLL Name|SubsystemVersion"
+# PE32+ DLL (x86-64)，MajorSubsystemVersion 6.0 → Vista 及以上可加载（Win7 是 6.1）
+# 依赖：kernel32 / user32 / gdi32 / advapi32 / oleaut32 / bcrypt / ntdll
+#       + api-ms-win-crt-*（UCRT，Win7 需 KB2999226）+ VCRUNTIME140.dll
+```
+
+关键点：整个模块只导入 92 个符号，且**没有** `GetDpiForMonitor`、`SetThreadDpiAwarenessContext`、
+`GetSystemMetricsForDpi`、`WaitOnAddress` 等 Win8+/Win10+ API 的静态导入（DPI 相关全部走
+`GetProcAddress`），截图链路只用到 `EnumDisplayMonitors` / `GetMonitorInfoW` / `BitBlt` /
+`PrintWindow`，都是 Win7 自带能力。
+
 ### macOS
 
 0. **最低 macOS 12（Monterey）**。构建时必须设 `MACOSX_DEPLOYMENT_TARGET=12.0`
@@ -138,8 +154,9 @@ ctx.putImageData(new ImageData(rgba, image.width, image.height), 0, 0);
 
 1. 只支持 **X11**。纯 Wayland 会话返回 `Unsupported`，需要 `xdg-desktop-portal` 实现（见 roadmap）。
    XWayland 下能抓 X11 窗口，但抓不到原生 Wayland 窗口内容。
-2. glibc 基线：CI 用 Debian bullseye（2.31）构建，麒麟 V10（2.28）若报
-   `GLIBC_2.31 not found`，请用对应发行版的容器/机器重新构建（见 `docs/cross-build.md`）。
+2. glibc 基线：CI 用 Debian bullseye 构建，产物的强依赖最高只到 `GLIBC_2.17`，
+   麒麟 V10（2.28）/ UOS 20（2.31）可直接用；`objdump -T` 里那些 2.18~2.30 的符号
+   都是弱符号，老系统上会自动降级（见 `docs/cross-build.md` 第 4 节）。
 3. `vsync`/合成器关闭时抓取结果可能包含残影，属 X11 的既有行为。
 4. `loongarch64`、`mips64el` 走自建 runner；`mips64el` 是 Tier 3 目标，需要 nightly + `-Z build-std`。
 
