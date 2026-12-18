@@ -160,11 +160,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install git / node for checkout & packaging
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends git curl nodejs
-
       - name: Show toolchain
         run: |
           rustc --version
@@ -178,8 +173,17 @@ jobs:
       - name: Build addon
         run: cargo build --profile node-release -p rustpin-napi --target ${{ matrix.target }} --locked
 
+      # 容器里没有 Node（Debian bullseye 的 nodejs 12 已从安全仓库下架，装不上），
+      # 这里直接用 shell 完成改名 + 校验和，规则与 scripts/package-native.mjs 一致。
       - name: Package artifact
-        run: node scripts/package-native.mjs --target ${{ matrix.target }} --suffix ${{ matrix.artifact }}
+        shell: bash
+        run: |
+          mkdir -p artifacts
+          cp "target/${{ matrix.target }}/node-release/librustpin_napi.so" \
+             "artifacts/rustpin.${{ matrix.artifact }}.node"
+          cd artifacts
+          sha256sum "rustpin.${{ matrix.artifact }}.node" > "rustpin.${{ matrix.artifact }}.node.sha256"
+          ls -l
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -223,10 +227,12 @@ jobs:
           Xvfb :99 -screen 0 1024x768x24 &
           sleep 1
           export DISPLAY=:99
-          # 弹一个纯色窗口，验证 BGRA 通道顺序而不只是尺寸
+          # 弹一个 #3366CC 的纯色窗口（无窗口管理器，直接映射在 0,0），
+          # 取样点必须抓到 BGRA(204,102,51)；若写成 RGBA/ARGB 会得到 51,102,204，
+          # 这样才真正验证了通道顺序，而不只是尺寸。
           xmessage -bg '#3366CC' -fg '#3366CC' -geometry 400x300+0+0 ' ' &
-          sleep 1
-          RUSTPIN_SMOKE_SAMPLE=20,20 RUSTPIN_SMOKE_EXPECT_BGRA=204,102,51 \
+          sleep 2
+          RUSTPIN_SMOKE_SAMPLE=200,100 RUSTPIN_SMOKE_EXPECT_BGRA=204,102,51 \
             node examples/electron/test/smoke.js
 
   release:
