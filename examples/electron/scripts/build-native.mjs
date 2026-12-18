@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-'use strict';
 
 /**
  * 构建当前平台的 `.node` 并复制到 `artifacts/rustpin.<platform>-<arch>.node`。
@@ -8,12 +7,17 @@
  * 为 mips64el 用 nightly + build-std 构建，直接用 cargo 更可控。
  */
 
-const { spawnSync } = require('child_process');
-const fs = require('fs');
-const path = require('path');
-const crypto = require('crypto');
+import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
+const require = createRequire(import.meta.url);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
+// native.js 是 CommonJS，用 createRequire 取它的 artifactSuffix
 const { artifactSuffix } = require('../native.js');
 
 function main() {

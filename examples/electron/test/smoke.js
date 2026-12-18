@@ -84,16 +84,24 @@ async function main() {
 
   // 可选的像素断言：CI 会先弹一个纯色窗口，再指定采样点应得到的 BGRA 值。
   // 这样能真正验证通道顺序（BGRA 而不是 RGBA/ARGB），而不只是尺寸。
+  // 刚起的 Xvfb 里窗口可能还没完成 expose/绘制，所以这里带重试（最多 8s）。
   if (process.env.RUSTPIN_SMOKE_SAMPLE && process.env.RUSTPIN_SMOKE_EXPECT_BGRA) {
     const [sx, sy] = process.env.RUSTPIN_SMOKE_SAMPLE.split(',').map(Number);
     const expected = Buffer.from(process.env.RUSTPIN_SMOKE_EXPECT_BGRA.split(',').map(Number));
-    const offset = ((sy - image.y) * image.width + (sx - image.x)) * 4;
-    const actual = image.data.subarray(offset, offset + 4);
-    // 允许只给 RGB 三元组（不写 alpha），按给定位数比较
-    assert.ok(
-      actual.subarray(0, expected.length).equals(expected),
-      `采样点 (${sx},${sy}) 期望 BGRA ${Array.from(expected)}，实际 ${Array.from(actual)}`,
-    );
+    const deadline = Date.now() + 8000;
+    let actual;
+    for (;;) {
+      const shot = await native.captureRegionAsync(sx, sy, 1, 1);
+      actual = Buffer.from(shot.data);
+      // 允许只给 RGB 三元组（不写 alpha），按给定位数比较
+      if (actual.subarray(0, expected.length).equals(expected)) break;
+      if (Date.now() > deadline) {
+        throw new Error(
+          `采样点 (${sx},${sy}) 期望 BGRA ${Array.from(expected)}，实际 ${Array.from(actual)}（已重试 8s）`,
+        );
+      }
+      await new Promise((r) => setTimeout(r, 300));
+    }
     console.log('[smoke] pixel check ok:', Array.from(actual));
   }
 

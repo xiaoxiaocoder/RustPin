@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-'use strict';
-
 /**
  * CI 打包脚本：把 cargo 产物改名为 napi-rs 约定名 `rustpin.<platform>-<arch>.node`，
  * 并生成 sha256 校验文件。
@@ -9,9 +7,9 @@
  * 例：  node scripts/package-native.mjs --target x86_64-pc-windows-msvc --suffix win32-x64-msvc
  */
 
-const crypto = require('crypto');
-const fs = require('fs');
-const path = require('path');
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 
 function parseArgs(argv) {
   const args = {};
