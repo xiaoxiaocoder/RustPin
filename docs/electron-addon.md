@@ -17,8 +17,8 @@ RustPin 的截图内核（`rustpin-core` + `rustpin-capture`）被编译成 Node
 | --- | --- | --- | --- | --- |
 | Windows x64 | `x86_64-pc-windows-msvc` | `rustpin.win32-x64-msvc.node` | windows-2022 + Rust 1.77.2 | Win7 SP1+ 可用 |
 | Windows x86 | `i686-pc-windows-msvc` | `rustpin.win32-ia32-msvc.node` | windows-2022 + Rust 1.77.2 | 32 位 Electron 22 |
-| macOS Intel | `x86_64-apple-darwin` | `rustpin.darwin-x64.node` | macos-13 | macOS 12+，需屏幕录制权限 |
-| macOS Apple Silicon | `aarch64-apple-darwin` | `rustpin.darwin-arm64.node` | macos-14 | macOS 12+，同上 |
+| macOS Intel | `x86_64-apple-darwin` | `rustpin.darwin-x64.node` | macos-15-intel | macOS 12+，需屏幕录制权限 |
+| macOS Apple Silicon | `aarch64-apple-darwin` | `rustpin.darwin-arm64.node` | macos-15 | macOS 12+，同上 |
 
 > darwin 两个产物默认不在 push 流水线里构建（本账号拿不到托管 macOS runner），
 > 需要时设仓库变量 `RUSTPIN_BUILD_MACOS=true`，或在 Mac 上 `npm run build:native`；
@@ -170,7 +170,7 @@ macOS 的 `.node` 只能在 macOS 上链接（需要 Apple 的链接器与 SDK�
 | --- | --- | --- | --- |
 | 任一 Mac（含 Intel）、Xcode ≥ 12.2 | arm64 + x64 | 0 | 最省事，Intel Mac 也能交叉编译 arm64 |
 | 租按小时的 macOS 云主机 | arm64 + x64 | 按时计费（量级几美元/小时，AWS 的 Mac 实例有最短 24h 计费，以官网为准） | 手上完全没有 Mac 时 |
-| GitHub 托管 `macos-14`（arm64） | arm64 + x64 | 免费，但本账号排不到队（job 0 步 cancelled） | 碰运气重试 |
+| GitHub 托管 `macos-15` / `macos-15-intel` | arm64 + x64 | 免费 | 首选，构建机系统版本不影响 minos 12.0 |
 | 只发 `darwin-x64`，Apple Silicon 走 Rosetta | x64 | 无需 Mac | 临时过渡 |
 
 **只发 x64 的注意点**：`.node` 的架构必须与宿主 Electron 一致。

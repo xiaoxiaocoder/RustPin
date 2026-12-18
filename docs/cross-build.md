@@ -74,7 +74,10 @@ export MACOSX_DEPLOYMENT_TARGET=12.0
 1. **自建 Mac runner**（推荐，稳定且能跑真机截图测试）：在 Mac 上
    `./config.sh --labels self-hosted,macOS,ARM64`，然后把 matrix 的 `os` 改成
    `[self-hosted, macOS, ARM64]`；
-2. 直接用托管 runner（`macos-13` / `macos-14`），碰运气排队。
+2. 直接用托管 runner，碰运气排队。注意镜像退役节奏：
+   `macos-12` 已于 2024 年下线，`macos-13` 2025-12-04 退役，`macos-14` 2026-11-02 下线；
+   现阶段可用的是 `macos-15-intel`（x64，保留到 2027-08）与 `macos-15` / `macos-26`（arm64）。
+   构建机系统版本与产物最低系统无关——`MACOSX_DEPLOYMENT_TARGET=12.0` 在 macOS 15 的 SDK 上照常可用。
 
 开启后在 Settings → Variables 里加 `RUSTPIN_BUILD_MACOS=true`，release 时 `rustpin.darwin-*.node`
 会一起上传；缺哪个架构，release 步骤会打 `::warning::`。

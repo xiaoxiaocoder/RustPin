@@ -98,7 +98,9 @@ jobs:
     # 或长时间 queued 把整条流水线卡住）。需要 darwin 产物时，二选一后把仓库变量
     # RUSTPIN_BUILD_MACOS 设为 true（Settings → Variables）：
     #   1. 注册一台自建 Mac runner，并把下面 matrix 的 os 改成 [self-hosted, macOS, ARM64]；
-    #   2. 直接用 GitHub 托管 runner（macos-13 / macos-14），等它排到。
+    #   2. 直接用 GitHub 托管 runner，等它排到。
+    #      macos-13 已于 2025-12-04 退役、macos-14 已于 2026-11-02 下线，
+    #      现在能用的组合是 macos-15-intel（x64，保留到 2027-08）+ macos-15 / macos-26（arm64）。
     # 也可以在 Mac 上跑 `npm run build:native` 本地出包，见 docs/cross-build.md。
     name: ${{ matrix.artifact }}
     if: vars.RUSTPIN_BUILD_MACOS == 'true'
@@ -115,10 +117,10 @@ jobs:
       matrix:
         include:
           - artifact: darwin-x64
-            os: macos-13
+            os: macos-15-intel
             target: x86_64-apple-darwin
           - artifact: darwin-arm64
-            os: macos-14
+            os: macos-15
             target: aarch64-apple-darwin
     steps:
       - name: Checkout
