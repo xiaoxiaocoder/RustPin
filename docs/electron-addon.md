@@ -1,0 +1,161 @@
+# Electron 原生模块（`.node`）接入指南
+
+RustPin 的截图内核（`rustpin-core` + `rustpin-capture`）被编译成 Node-API 原生模块，
+可以直接被 Electron 主进程 `require`，不需要 `electron-rebuild`，也不需要用户安装任何运行库
+（Windows 上的 VC++/UCRT 除外，见下文「Windows 7」一节）。
+
+| 项 | 取值 |
+| --- | --- |
+| N-API 版本 | 8（Node 16 的上限） |
+| 已验证 Electron | 22.3.24 ~ 22.3.27（内嵌 Node 16.17），更高版本同样可用 |
+| 像素格式 | `bgra`，每像素 4 字节，行紧密排布，第 0 行在顶部 |
+| 线程模型 | 同步接口在主线程执行；`*Async` 走 libuv 线程池 |
+
+## 一、产物矩阵
+
+| 平台 | 目标 triple | 文件名 | 构建环境 | 说明 |
+| --- | --- | --- | --- | --- |
+| Windows x64 | `x86_64-pc-windows-msvc` | `rustpin.win32-x64-msvc.node` | windows-2022 + Rust 1.77.2 | Win7 SP1+ 可用 |
+| Windows x86 | `i686-pc-windows-msvc` | `rustpin.win32-ia32-msvc.node` | windows-2022 + Rust 1.77.2 | 32 位 Electron 22 |
+| macOS Intel | `x86_64-apple-darwin` | `rustpin.darwin-x64.node` | macos-13 | 需屏幕录制权限 |
+| macOS Apple Silicon | `aarch64-apple-darwin` | `rustpin.darwin-arm64.node` | macos-14 | 同上 |
+| Linux x64 | `x86_64-unknown-linux-gnu` | `rustpin.linux-x64-gnu.node` | Debian bullseye 容器 | glibc ≥ 2.31 |
+| Linux arm64 | `aarch64-unknown-linux-gnu` | `rustpin.linux-arm64-gnu.node` | Debian bullseye arm64 容器 | 鲲鹏 / 飞腾 |
+| 龙芯 loongarch64 | `loongarch64-unknown-linux-gnu` | `rustpin.linux-loong64-gnu.node` | 自建 runner | 3A5000/3A6000 |
+| 龙芯/申威 mips64el | `mips64el-unknown-linux-gnuabi64` | `rustpin.linux-mips64el-gnu.node` | 自建 runner + nightly | Tier 3，需 `-Z build-std` |
+
+## 二、快速开始
+
+```bash
+# 1. 构建当前平台的原生模块 → artifacts/rustpin.<platform>.node
+cd examples/electron
+npm install          # 只为 electron 22.3.27
+npm run build:native
+
+# 2. 纯 Node 冒烟（Linux 需要 Xvfb）
+npm test
+
+# 3. 启动示例应用 / 在真实 Electron 里跑一遍
+npm start
+npm run test:electron
+```
+
+最小可用代码：
+
+```js
+const { loadNative } = require('./native'); // 见 examples/electron/native.js
+const native = loadNative();
+
+const [primary] = native.displays();
+const image = native.captureDisplay(primary.index); // { x, y, width, height, scaleFactor, data }
+
+const { nativeImage } = require('electron');
+const bitmap = nativeImage.createFromBitmap(Buffer.from(image.data), {
+  width: image.width,
+  height: image.height,
+  scaleFactor: image.scaleFactor,
+});
+```
+
+> `nativeImage.createFromBitmap` 要的正是 BGRA（Chromium `SkBitmap` 小端排布），
+> 和原生模块的输出完全一致，因此**不需要任何通道重排或 PNG 往返**。
+
+## 三、API
+
+| 函数 | 返回 | 说明 |
+| --- | --- | --- |
+| `version()` | `string` | 内核版本 |
+| `backend()` | `BackendInfo` | 后端名、平台、架构、能力位、N-API 版本 |
+| `displays()` | `DisplayInfo[]` | 显示器列表，全部为物理像素坐标 |
+| `captureDisplay(index?)` | `ImageData` | 指定序号（缺省主屏）整屏 |
+| `captureAll()` | `ImageData` | 虚拟桌面合并（macOS 内部逐屏采集后合成） |
+| `captureRegion(x, y, w, h)` | `ImageData` | 全局物理像素矩形 |
+| `captureWindow(id)` | `ImageData` | Win32 `HWND` / macOS `CGWindowID` / X11 window id |
+| `crop(image, x, y, w, h)` | `ImageData` | 从已有图像裁剪，零拷贝输入 |
+| `encodePng(image)` | `Buffer` | PNG 编码 |
+| `savePng(image, path)` | `string` | 直接落盘（自动建目录） |
+| `hasScreenCapturePermission()` | `boolean` | 仅 macOS 有实际判断，其他平台恒 `true` |
+| `requestScreenCapturePermission()` | `boolean` | macOS 弹系统授权框 |
+| `captureDisplayAsync / captureAllAsync / captureRegionAsync / captureWindowAsync` | `Promise<ImageData>` | 线程池执行，主进程不卡 |
+
+### 坐标与缩放
+
+- 所有 `x/y/width/height` 都是**物理像素**，与 `screen.getAllDisplays()` 的 DIP 坐标不同。
+- 换算：`dipX = physicalX / scaleFactor`；多屏时 `scaleFactor` 可能各不相同，务必按屏换算。
+- `ImageData.x/y` 是该图的全局左上角（负值表示主屏左侧的副屏）。
+
+### 像素格式
+
+```
+低地址                                   高地址
+[B, G, R, A] [B, G, R, A] ...  （每行 width*4 字节，无 padding）
+```
+
+渲染进程可以直接画到 canvas：
+
+```js
+const rgba = new Uint8ClampedArray(image.data.length);
+for (let i = 0; i < rgba.length; i += 4) {
+  rgba[i] = image.data[i + 2];
+  rgba[i + 1] = image.data[i + 1];
+  rgba[i + 2] = image.data[i];
+  rgba[i + 3] = 255;
+}
+ctx.putImageData(new ImageData(rgba, image.width, image.height), 0, 0);
+```
+
+## 四、平台差异与坑
+
+### Windows 7 / 8 / 10 / 11
+
+1. **工具链必须停在 Rust 1.77.2**。Rust 1.78 起 `std` 要求 Windows 10，产物在 Win7 上直接无法启动。
+   CI 里 `win32-*` 两个 job 固定 `1.77.2`，并且把 `Cargo.lock` 归一化成 v3（1.77 的 cargo 只认 v3）。
+2. **只走 GDI**。`Desktop Duplication` 是 Windows 8 才有的 API，Win7 上必然失败；
+   原生模块用 `BitBlt` 抓屏、`PrintWindow` 抓窗口，都是 Win7 可用的老 API。
+3. **DPI 动态探测**。`shcore!GetDpiForMonitor` 在 Win7 上不存在，模块用 `GetProcAddress`
+   动态解析，失败则回退 `GetDeviceCaps`，避免加载期缺符号导致 `.node` 载入失败。
+4. **运行库**。Win7 需要 UCRT（KB2999226）与 VC++ 2015-2022 运行库；
+   Electron 22 本身也要求 Win7 SP1 + 该补丁。
+5. 窗口截图传的是 `HWND`（`BrowserWindow.getNativeWindowHandle()` 拿到的 buffer 转整数）。
+
+### macOS
+
+1. 必须在「系统设置 → 隐私与安全性 → 屏幕录制」里授权应用，否则 `CGDisplayCreateImage`
+   返回 `NULL`，模块会抛 `PermissionDenied`。开发期每次重编译 Electron 都可能需要重新授权。
+2. 未签名/未公证的 Electron 应用在分发给用户后，权限弹窗可能不出现，需要代码签名。
+3. 不支持系统光标合成（`supportsCursor=false`），需要时在渲染层叠加。
+4. 混插不同 DPI 显示器时，跨屏区域的**全局原点**可能有 1~2 像素误差；
+   单屏内映射精确。
+
+### Linux / 信创
+
+1. 只支持 **X11**。纯 Wayland 会话返回 `Unsupported`，需要 `xdg-desktop-portal` 实现（见 roadmap）。
+   XWayland 下能抓 X11 窗口，但抓不到原生 Wayland 窗口内容。
+2. glibc 基线：CI 用 Debian bullseye（2.31）构建，麒麟 V10（2.28）若报
+   `GLIBC_2.31 not found`，请用对应发行版的容器/机器重新构建（见 `docs/cross-build.md`）。
+3. `vsync`/合成器关闭时抓取结果可能包含残影，属 X11 的既有行为。
+4. `loongarch64`、`mips64el` 走自建 runner；`mips64el` 是 Tier 3 目标，需要 nightly + `-Z build-std`。
+
+## 五、性能（参考值）
+
+本地 Xvfb 1920×1080、Linux x64、`node-release` profile（`opt-level=3` + `lto=thin`）：
+
+| 操作 | 平均耗时 |
+| --- | --- |
+| `captureDisplay` 1920×1080 | ≈ 9.5 ms |
+| `captureRegion` 400×300 | ≈ 0.5 ms（复用 X11 连接） |
+| `encodePng` 1920×1080 | ≈ 21 ms |
+| `savePng` 1920×1080 | ≈ 20 ms |
+
+框选蒙层这种高频采样场景建议用 `captureRegion` + 只抓变化区域；4K 全屏建议走 `*Async`，
+避免阻塞主进程的 IPC。
+
+## 六、排错
+
+| 现象 | 原因 | 处理 |
+| --- | --- | --- |
+| `Cannot find module '...node'` | 未构建或后缀不匹配 | `npm run build:native`，确认 `process.platform/arch` |
+| `... is not a valid Win32 application` | 32/64 位不匹配 | Electron 是 ia32 就必须用 `win32-ia32-msvc` |
+| 图片全黑 | macOS 无权限 / Win7 采到受保护内容 / Wayland | 见各平台说明 |
+| `NODE_MODULE_VERSION` 报错 | 用了非 N-API 的模块 | 本模块是 N-API 8，不受 ABI 影响；检查是否混入别的插件 |
+| `GLIBC_2.xx not found` | glibc 基线过高 | 在目标发行版上重新构建 |

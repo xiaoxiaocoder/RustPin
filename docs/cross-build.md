@@ -1,0 +1,114 @@
+# 交叉编译与多架构构建
+
+本文件说明如何为本机之外的平台产出 `rustpin.*.node`，以及 CI 里那些「非标准」配置的原因。
+
+## 1. 常用命令
+
+```bash
+# Windows x64（需要 Windows 主机或 llvm-mingw，MSVC 目标无法在 Linux 上链接）
+cargo build --profile node-release -p rustpin-napi --target x86_64-pc-windows-msvc
+
+# macOS（需要 macOS 主机 + Xcode Command Line Tools）
+cargo build --profile node-release -p rustpin-napi --target aarch64-apple-darwin
+cargo build --profile node-release -p rustpin-napi --target x86_64-apple-darwin
+
+# Linux x64 / arm64
+cargo build --profile node-release -p rustpin-napi --target x86_64-unknown-linux-gnu
+cargo build --profile node-release -p rustpin-napi --target aarch64-unknown-linux-gnu
+
+# 龙芯（需要 loongarch64 的 gcc 与 sysroot，推荐直接在龙芯机器上原生编译）
+cargo build --profile node-release -p rustpin-napi --target loongarch64-unknown-linux-gnu
+
+# mips64el（Tier 3，需要 nightly + rust-src）
+cargo +nightly build --profile node-release -p rustpin-napi \
+  --target mips64el-unknown-linux-gnuabi64 -Z build-std=std,panic_abort
+```
+
+打包（改名 + 生成 sha256）：
+
+```bash
+node scripts/package-native.mjs --target x86_64-unknown-linux-gnu --suffix linux-x64-gnu
+```
+
+> 不要用 `release` profile 打 `.node`：仓库的 `release` 设了 `panic = "abort"`，
+> 一旦 Rust 侧 panic 会直接带走整个 Electron 进程。`node-release` 覆盖为 `unwind`，
+> napi-rs 才能把 panic 转成 JS 异常。
+
+## 2. 为什么 Windows 用 Rust 1.77.2
+
+| 约束 | 说明 |
+| --- | --- |
+| Windows 7 支持 | Rust 1.78 起 `std` 要求 Windows 10，1.77.2 是最后一个能在 Win7 运行的版本 |
+| 代码 MSRV | `slice::as_chunks`（1.88）已从 `rustpin-core`、`rustpin-capture` 中移除，改用 `chunks_exact` |
+| lockfile | cargo 1.77 只认 `Cargo.lock` v3；CI 在构建前会把 `version = 4` 改回 3 |
+| 依赖钉版 | `napi-build` 固定在 2.1.3（2.1.6+ 要求 1.80），`unicode-segmentation` 固定 1.12 |
+
+这些是**只对 Win7 产物**生效的妥协；桌面 App 仍然用最新 stable，不受影响。
+
+## 3. glibc 基线
+
+信创终端（麒麟 V10、统信 UOS）普遍是 glibc 2.28 ~ 2.31，而 Ubuntu 22.04 是 2.35。
+CI 的 Linux job 因此在 `rust:bullseye`（Debian 11，glibc 2.31）容器里构建：
+
+```yaml
+container: rust:bullseye
+```
+
+如果目标机器更老（glibc 2.28），两种办法：
+
+1. 用 `debian:buster`（2.28）容器或 `manylinux2014` 镜像构建；
+2. 直接在目标发行版上 `cargo build`（自建 runner 最省事）。
+
+检查某个 `.node` 依赖的 glibc 版本：
+
+```bash
+objdump -T rustpin.linux-x64-gnu.node | grep -o 'GLIBC_[0-9.]*' | sort -V | tail -3
+```
+
+## 4. 自建 runner（loongarch64 / mips64el）
+
+GitHub 托管 runner 没有这些架构，需要在目标机器（或同架构机器）上注册：
+
+```bash
+mkdir actions-runner && cd actions-runner
+curl -O -L https://github.com/actions/runner/releases/download/v2.319.1/actions-runner-linux-<arch>.tar.gz
+tar xzf actions-runner-linux-<arch>.tar.gz
+./config.sh --url https://github.com/xiaoxiaocoder/RustPin --token <RUNNER_TOKEN> \
+  --labels linux,loongarch64      # mips64el 机器改成 linux,mips64el
+./run.sh                          # 或注册成 systemd 服务
+```
+
+注册好后，`.github/workflows/node-addon-xinchuang.yml` 里的
+`runs-on: [self-hosted, linux, loongarch64]` 会自动匹配。
+
+### mips64el 注意事项
+
+- `mips64el-unknown-linux-gnuabi64` 是 Tier 3，官方不分发 `rust-std`，必须
+  `rustup component add rust-src` + `-Z build-std=std,panic_abort`。
+- 机器上需要有 `mips64el-linux-gnuabi64-gcc` 作为链接器（`apt install gcc-mips64el-linux-gnuabi64`）。
+- 也可以在 x86 上用 `qemu-mips64el` + 交叉工具链，但编译速度会慢一个数量级。
+
+## 5. 本地模拟 CI
+
+```bash
+# 与 CI 相同的 Linux 构建（glibc 2.31）
+docker run --rm -v "$PWD":/w -w /w rust:bullseye \
+  bash -lc 'apt-get update && apt-get install -y git nodejs && \
+            cargo build --profile node-release -p rustpin-napi --target x86_64-unknown-linux-gnu && \
+            node scripts/package-native.mjs --target x86_64-unknown-linux-gnu --suffix linux-x64-gnu'
+
+# Linux 冒烟（Xvfb）
+npm --prefix examples/electron test
+```
+
+## 6. 产物命名约定
+
+`rustpin.<platform>-<arch>-<abi>.node`，与 napi-rs 生态一致，便于将来接 `@napi-rs/cli` 或
+按 `optionalDependencies` 分发子包：
+
+```
+rustpin.win32-x64-msvc.node   rustpin.win32-ia32-msvc.node
+rustpin.darwin-x64.node       rustpin.darwin-arm64.node
+rustpin.linux-x64-gnu.node    rustpin.linux-arm64-gnu.node
+rustpin.linux-loong64-gnu.node rustpin.linux-mips64el-gnu.node
+```

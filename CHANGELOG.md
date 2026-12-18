@@ -1,5 +1,34 @@
 # 更新日志
 
+## [Unreleased] — Electron 原生模块与跨平台截图后端
+
+### ✨ 新增功能
+- **新增 `rustpin-napi` 原生模块**：把截图内核编译成 Node-API 8 的 `.node`，Electron 22.3.24 ~ 22.3.27 可直接 `require`，无需 `electron-rebuild`；提供 `displays` / `captureDisplay` / `captureRegion` / `captureWindow` / `captureAll` / `crop` / `encodePng` / `savePng` 及对应 `*Async` 线程池版本。
+- **macOS 采集后端（CoreGraphics）**：枚举显示器、逐屏采集后按全局坐标合成跨屏选区，窗口截图走 `CGWindowListCreateImage`，并暴露屏幕录制权限探测/申请接口。
+- **Linux / 信创采集后端（X11）**：基于纯 Rust 的 `x11rb`，RandR 1.5 枚举显示器，`GetImage` 抓屏；线程内复用 X11 连接，框选高频采样不再重复握手。
+- **Electron 示例与自动化测试**：`examples/electron` 提供整屏、框选蒙层、复制、保存示例，以及纯 Node 冒烟（含 BGRA 通道顺序断言）与真实 Electron 进程测试。
+- **多架构构建流水线**：新增 `node-addon.yml`（Win x64/x86、macOS x64/arm64、Linux x64/arm64）与 `node-addon-xinchuang.yml`（loongarch64 / mips64el 自建 runner），tag 构建自动附加产物到 GitHub Release。
+
+### 🚀 优化与性能
+- **采集层与平台解耦**：`rustpin-capture` 拆出 `backends` 模块，统一 `enumerate_displays` / `capture_display` / `capture_region` / `capture_window` 契约，Windows 桌面 App 的 DXGI 链路保持原样。
+- **`CapturedFrame` 零冗余拷贝**：新增 `pixels()`、`write_rgba8_into()`、`zeroed()`、`blit()`，PNG 编码复用调用方缓冲区；`is_likely_black_frame` 改为直接遍历切片，去掉采样数组分配。
+- **`.node` 专用构建 profile**：新增 `node-release`（`panic=unwind` + `opt-level=3` + `lto=thin`），避免 `release` 的 `panic=abort` 把整个 Electron 进程带走。
+- **`build.rs` 支持交叉编译**：改用 `CARGO_CFG_TARGET_OS` 判断目标平台（原来用宿主 `cfg`，在 Linux/CI 上交叉构建 Windows App 时会漏掉清单与图标），并在缺少 `rc.exe` 时降级为告警。
+
+### 🐛 问题修复
+- **Win7 DPI 兼容**：`GetDpiForMonitor` 改为 `GetProcAddress` 动态解析（Win8.1+ 才存在），Win7 回退 `GetDeviceCaps`，避免 `.node` 在 Win7 上因缺符号加载失败。
+- **X11 DPI 抖动**：显示器 DPI 吸附到 96/120/144 等常见档位，不再把 1.04 这类 `scaleFactor` 传给前端。
+
+### 🔧 工程与构建
+- Rust 1.77.2 + `Cargo.lock` v3：Windows 产物固定用最后一个支持 Win7 的工具链，依赖钉版（`napi-build 2.1.3`、`unicode-segmentation 1.12`）。
+- 移除 `rustpin-core` / `rustpin-capture` 中的 `slice::as_chunks`（需 Rust 1.88），改用 `chunks_exact`。
+
+### 📝 文档
+- 新增 `docs/electron-addon.md`（接入、API、平台差异、性能与排错）、`docs/cross-build.md`（交叉编译、glibc 基线、自建 runner）、`docs/roadmap-addon.md`（OCR / 录屏 / Wayland 等待办）。
+
+### 🧭 已知限制
+- 纯 Wayland 会话暂不支持（需 `xdg-desktop-portal`）；Windows 7 仅 GDI 路径（DXGI 需要 Win8+）；`.node` 不含托盘、全局快捷键、贴图、OCR 与录屏。
+
 ## [v0.4.1] - 2026-12-15 — 快捷键录制、长截图流畅度与图标细节修复
 
 ### 🚀 优化与性能

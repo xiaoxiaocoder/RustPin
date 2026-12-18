@@ -134,6 +134,27 @@ cargo build --release
 
 更多开发约定请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
+### 截图内核的跨平台形态
+
+`rustpin-core`（帧缓冲、几何、PNG 编解码）与 `rustpin-capture`（采集后端）已经与 Win32 UI 解耦，
+可以单独编译成给 Electron 用的 Node-API 原生模块：
+
+| 能力 | Windows | macOS | Linux（含信创） |
+| --- | --- | --- | --- |
+| 整屏 / 区域 / 多屏截图 | GDI（Win7 可用） | CoreGraphics | X11 `GetImage` |
+| 窗口截图 | `PrintWindow` | `CGWindowListCreateImage` | 窗口 drawable |
+| 架构 | x64 / x86 | x64 / arm64 | x64 / arm64 / loongarch64 / mips64el |
+
+```bash
+cd examples/electron
+npm install && npm run build:native   # → artifacts/rustpin.<platform>.node
+npm test                              # 纯 Node 冒烟（Linux 需要 Xvfb）
+npm start                             # Electron 22 示例：整屏、框选、复制、保存
+```
+
+详细说明：[docs/electron-addon.md](docs/electron-addon.md)、
+[交叉编译与多架构](docs/cross-build.md)、[路线图与待办](docs/roadmap-addon.md)。
+
 ---
 
 ## RustPin 问题反馈
