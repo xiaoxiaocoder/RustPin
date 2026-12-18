@@ -20,3 +20,7 @@ desktop.ini
 
 # 本地临时文件（探针工程/基准数据/脚本）
 .temp/
+
+# Node / Electron 示例
+node_modules/
+examples/electron/artifacts/

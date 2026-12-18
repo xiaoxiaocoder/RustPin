@@ -1,0 +1,26 @@
+[package]
+name = "rustpin-napi"
+description = "RustPin 截图能力的 Node-API 原生模块（Electron 22 可用）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "rustpin_napi"
+crate-type = ["cdylib"]
+# napi 的函数符号由 Node 运行时在加载 .node 时提供，Rust 的单测二进制拿不到这些符号，
+# 因此本 crate 不做 `cargo test`；行为验证放在 examples/electron/test/（真实 Node / Electron 进程）。
+test = false
+doctest = false
+
+[dependencies]
+rustpin-core.workspace = true
+rustpin-capture.workspace = true
+tracing.workspace = true
+# N-API 8 是 Node 16 的上限，也是 Electron 22（Node 16.17）能用的最高版本；
+# 固定 napi8 可以同时兼容 Electron 22.3.24 ~ 22.3.27 与更高版本 Electron，无需 electron-rebuild。
+napi = { version = "2.16", default-features = false, features = ["napi8"] }
+napi-derive = "2.16"
+
+[build-dependencies]
+napi-build = "2.1"

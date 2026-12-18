@@ -7,6 +7,7 @@ members = [
     "crates/rustpin-ocr",
     "crates/rustpin-stitch",
     "crates/rustpin-recorder",
+    "crates/rustpin-napi",
     "crates/rustpin-app",
 ]
 
@@ -53,3 +54,15 @@ opt-level = 3
 
 [profile.release.package.rustpin-recorder]
 opt-level = 3
+
+# `.node` 专用构建配置（cargo build --profile node-release -p rustpin-napi）：
+# * panic 必须是 unwind：宿主是 Electron 进程，abort 会把整个应用带走，
+#   unwind 才能让 napi-rs 把 panic 转成 JS 异常；
+# * 保留符号表裁剪之外的速度优化，截图/编码都在冷路径上，优先吞吐。
+[profile.node-release]
+inherits = "release"
+panic = "unwind"
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
