@@ -94,10 +94,14 @@ jobs:
           retention-days: 14
 
   build-macos:
-    # macOS 托管 runner 由 GitHub 分配，公共仓库排队/额度紧张时可能直接 cancel（0 步、无日志）。
-    # 用 continue-on-error 避免它把 Windows/Linux 的流水线一起判红；缺的 darwin 产物可在
-    # 真机上 npm run build:native 补，命令见 docs/cross-build.md。
+    # 默认不跑：当前账号拿不到 GitHub 托管的 macOS runner（job 会以 0 步直接 cancelled，
+    # 或长时间 queued 把整条流水线卡住）。需要 darwin 产物时，二选一后把仓库变量
+    # RUSTPIN_BUILD_MACOS 设为 true（Settings → Variables）：
+    #   1. 注册一台自建 Mac runner，并把下面 matrix 的 os 改成 [self-hosted, macOS, ARM64]；
+    #   2. 直接用 GitHub 托管 runner（macos-13 / macos-14），等它排到。
+    # 也可以在 Mac 上跑 `npm run build:native` 本地出包，见 docs/cross-build.md。
     name: ${{ matrix.artifact }}
+    if: vars.RUSTPIN_BUILD_MACOS == 'true'
     runs-on: ${{ matrix.os }}
     continue-on-error: true
     # 最低支持 macOS 12（Monterey）：显式钉住部署目标，

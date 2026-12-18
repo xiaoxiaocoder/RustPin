@@ -19,6 +19,10 @@ RustPin 的截图内核（`rustpin-core` + `rustpin-capture`）被编译成 Node
 | Windows x86 | `i686-pc-windows-msvc` | `rustpin.win32-ia32-msvc.node` | windows-2022 + Rust 1.77.2 | 32 位 Electron 22 |
 | macOS Intel | `x86_64-apple-darwin` | `rustpin.darwin-x64.node` | macos-13 | macOS 12+，需屏幕录制权限 |
 | macOS Apple Silicon | `aarch64-apple-darwin` | `rustpin.darwin-arm64.node` | macos-14 | macOS 12+，同上 |
+
+> darwin 两个产物默认不在 push 流水线里构建（拿不到托管 macOS runner），
+> 需要时设仓库变量 `RUSTPIN_BUILD_MACOS=true`，或在 Mac 上 `npm run build:native`，
+> 详见 `docs/cross-build.md` 第 3 节。
 | Linux x64 | `x86_64-unknown-linux-gnu` | `rustpin.linux-x64-gnu.node` | Debian bullseye 容器 | glibc ≥ 2.31 |
 | Linux arm64 | `aarch64-unknown-linux-gnu` | `rustpin.linux-arm64-gnu.node` | Debian bullseye arm64 容器 | 鲲鹏 / 飞腾 |
 | 龙芯 loongarch64 | `loongarch64-unknown-linux-gnu` | `rustpin.linux-loong64-gnu.node` | 自建 runner | 3A5000/3A6000 |

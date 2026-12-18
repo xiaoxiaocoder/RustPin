@@ -65,6 +65,20 @@ export MACOSX_DEPLOYMENT_TARGET=12.0
 - `examples/electron/scripts/build-native.mjs` 在 macOS 上会自动补这个变量；
 - 目标系统低于 12 时只能放弃 arm64（Apple Silicon 最低就是 11，且 12 以下已停止安全更新）。
 
+### CI 里 darwin 默认不构建
+
+`.github/workflows/node-addon.yml` 的 `build-macos` 带了 `if: vars.RUSTPIN_BUILD_MACOS == 'true'`。
+原因是当前仓库账号申请不到 Github 托管的 macOS runner：job 要么 0 步直接 `cancelled`，
+要么一直 `queued` 把整条流水线卡住。开启方式二选一：
+
+1. **自建 Mac runner**（推荐，稳定且能跑真机截图测试）：在 Mac 上
+   `./config.sh --labels self-hosted,macOS,ARM64`，然后把 matrix 的 `os` 改成
+   `[self-hosted, macOS, ARM64]`；
+2. 直接用托管 runner（`macos-13` / `macos-14`），碰运气排队。
+
+开启后在 Settings → Variables 里加 `RUSTPIN_BUILD_MACOS=true`，release 时 `rustpin.darwin-*.node`
+会一起上传；缺哪个架构，release 步骤会打 `::warning::`。
+
 ## 4. glibc 基线
 
 信创终端（麒麟 V10、统信 UOS）普遍是 glibc 2.28 ~ 2.31，而 Ubuntu 22.04 是 2.35。
