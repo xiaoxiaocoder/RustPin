@@ -1,0 +1,17 @@
+{
+  "name": "rustpin-electron-example",
+  "version": "0.4.1",
+  "private": true,
+  "description": "RustPin 截图原生模块的 Electron 22 接入示例与自动化测试",
+  "main": "main.js",
+  "scripts": {
+    "build:native": "node scripts/build-native.mjs",
+    "start": "npm run build:native && electron .",
+    "test": "npm run build:native && xvfb-run --auto-servernum node test/smoke.js",
+    "test:electron": "npm run build:native && xvfb-run --auto-servernum electron test/electron-main.js",
+    "test:electron:win": "npm run build:native && electron test/electron-main.js"
+  },
+  "devDependencies": {
+    "electron": "22.3.27"
+  }
+}

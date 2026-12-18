@@ -1,0 +1,42 @@
+# RustPin · Electron 示例
+
+演示如何把 RustPin 的截图内核当成原生模块用起来，同时是一份可执行的回归测试。
+
+## 目录
+
+```
+native.js                 原生模块解析（artifacts → target/node-release → 同目录）
+index.d.ts                API 类型声明
+main.js / preload.js      主进程：截图、框选蒙层、剪贴板、保存
+renderer/                 示例界面与框选蒙层
+test/smoke.js             纯 Node 冒烟（CI 用）
+test/electron-main.js     在真实 Electron 22 里验证 ABI 与 nativeImage 直通
+scripts/build-native.mjs  cargo 构建 + 改名成 .node + sha256
+```
+
+## 命令
+
+```bash
+npm install            # electron 22.3.27
+npm run build:native   # 产出 ../../artifacts/rustpin.<platform>-<arch>.node
+npm start              # 打开示例窗口
+npm test               # 纯 Node 冒烟（Linux: xvfb-run node test/smoke.js）
+npm run test:electron  # 在 Electron 里跑一遍
+```
+
+Windows / macOS 直接 `npm test`；Linux 无桌面环境时：
+
+```bash
+xvfb-run --auto-servernum --server-args="-screen 0 1280x800x24" node test/smoke.js
+```
+
+## 这个示例做了什么
+
+1. **整屏截图**：`captureDisplay()` → BGRA → `nativeImage.createFromBitmap()` 零重排上屏；
+2. **多屏合成**：`captureAll()`；
+3. **框选截图**：为每块屏幕开一个全屏透明窗口，发送该屏截图作为背景，
+   拖拽得到 CSS 像素矩形，再乘 `scaleFactor` 换算成物理像素交给 `captureRegion()`；
+4. **复制 / 保存**：`clipboard.writeImage()` 与 `savePng()`。
+
+> 注意：`native.js` 会把 cargo 产出的 `librustpin_napi.so/.dylib/dll` 复制成临时 `.node` 再加载，
+> 因为 Node 只认 `.node` 扩展名。打包发布时直接用 `artifacts/` 里已改名的文件即可。
