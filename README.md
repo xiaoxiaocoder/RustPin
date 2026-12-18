@@ -153,7 +153,8 @@ npm start                             # Electron 22 示例：整屏、框选、�
 ```
 
 详细说明：[docs/electron-addon.md](docs/electron-addon.md)、
-[交叉编译与多架构](docs/cross-build.md)、[路线图与待办](docs/roadmap-addon.md)。
+[交叉编译与多架构](docs/cross-build.md)、[自建 Runner 注册手册](docs/runner-setup.md)、
+[路线图与待办](docs/roadmap-addon.md)。
 
 ---
 

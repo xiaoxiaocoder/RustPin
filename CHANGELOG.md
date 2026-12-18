@@ -24,6 +24,7 @@
 - 移除 `rustpin-core` / `rustpin-capture` 中的 `slice::as_chunks`（需 Rust 1.88），改用 `chunks_exact`。
 
 ### 📝 文档
+- 新增 `docs/runner-setup.md`（自建 runner 注册、标签对齐、切换自建 Mac runner、验收与排错）
 - 新增 `docs/electron-addon.md`（接入、API、平台差异、性能与排错），并记录实测兼容性基线（Win7 导入表、glibc 2.17、macOS minos 12）、`docs/cross-build.md`（交叉编译、glibc 基线、自建 runner）、`docs/roadmap-addon.md`（OCR / 录屏 / Wayland 等待办）。
 
 ### 🧭 已知限制
