@@ -19,6 +19,11 @@ RustPin 的截图内核（`rustpin-core` + `rustpin-capture`）被编译成 Node
 | Windows x86 | `i686-pc-windows-msvc` | `rustpin.win32-ia32-msvc.node` | windows-2022 + Rust 1.77.2 | 32 位 Electron 22 |
 | macOS Intel | `x86_64-apple-darwin` | `rustpin.darwin-x64.node` | macos-15-intel | macOS 12+，需屏幕录制权限 |
 | macOS Apple Silicon | `aarch64-apple-darwin` | `rustpin.darwin-arm64.node` | macos-15 | macOS 12+，同上 |
+| Linux x64 | `x86_64-unknown-linux-gnu` | `rustpin.linux-x64-gnu.node` | Debian bullseye 容器 | 实测 glibc ≥ 2.17 |
+| Linux arm64 | `aarch64-unknown-linux-gnu` | `rustpin.linux-arm64-gnu.node` | Debian bullseye arm64 容器 | 鲲鹏 / 飞腾 |
+| 龙芯 loongarch64（新世界） | `loongarch64-unknown-linux-gnu` | `rustpin.linux-loong64-gnu.node` | ubuntu-22.04 + cargo-zigbuild | 3A5000/3A6000；glibc 基线 **2.36**（Loongnix 2023+ / Debian loong64） |
+| 龙芯 loongarch64（旧世界） | `loongarch64-unknown-linux-gnu` | `rustpin.linux-loong64-legacy-gnu.node` | QEMU + `cr.loongnix.cn/library/debian:buster` | glibc 基线 **2.28**，ABI 1.0（麒麟 V10 SP3 2403 / Loongnix 20.x） |
+| 龙芯/申威 mips64el | `mips64el-unknown-linux-gnuabi64` | `rustpin.linux-mips64el-gnu.node` | ubuntu-22.04 + cargo-zigbuild + nightly | Tier 3，需 `-Z build-std`；glibc 基线 **2.23**，产物实际只要求 2.18 |
 
 > darwin 两个产物默认不在 push 流水线里构建（本账号拿不到托管 macOS runner），
 > 需要时设仓库变量 `RUSTPIN_BUILD_MACOS=true`，或在 Mac 上 `npm run build:native`；
@@ -159,7 +164,16 @@ objdump -p rustpin.win32-x64-msvc.node | grep -iE "DLL Name|SubsystemVersion"
    麒麟 V10（2.28）/ UOS 20（2.31）可直接用；`objdump -T` 里那些 2.18~2.30 的符号
    都是弱符号，老系统上会自动降级（见 `docs/cross-build.md` 第 4 节）。
 3. `vsync`/合成器关闭时抓取结果可能包含残影，属 X11 的既有行为。
-4. `loongarch64`、`mips64el` 走自建 runner；`mips64el` 是 Tier 3 目标，需要 nightly + `-Z build-std`。
+4. `mips64el` 由 `build-linux-xinchuang` job 在托管 x86_64 runner 上用 `cargo-zigbuild` 交叉产出
+   （**2.23** 基线，产物实际只引用到 `GLIBC_2.18`），不需要自建机器。
+5. **龙芯要选对世界**，两份产物不能互换：
+   - 新世界：`rustpin.linux-loong64-gnu.node`，glibc 2.36 基线，供 Loongnix 2023+ / Debian loong64；
+   - 旧世界：`rustpin.linux-loong64-legacy-gnu.node`，glibc 2.28 基线 + ABI 1.0，供麒麟 V10 SP3 2403 / Loongnix 20.x。
+     它由 QEMU 在 `debian:buster` loong64 镜像里用龙芯 rustup 原生编译（官方 rustup 的 std 基线是 2.36，旧世界用不了）。
+   两份产物同名时不会互相覆盖，但 `native.js` 自动探测只会找 `rustpin.linux-loong64-gnu.node`，
+   装旧世界那份请显式指定：`RUSTPIN_NATIVE_PATH=/path/to/rustpin.linux-loong64-legacy-gnu.node`。
+6. CI 会断言产物真实引用的 GLIBC 版本不超过声明基线（2.36 / 2.28 / 2.23），
+   防止「声明低、实际链进高版本符号」这种到了目标机才炸的情况。
 
 ### 没有 Apple Silicon Mac 时怎么出 darwin 产物
 

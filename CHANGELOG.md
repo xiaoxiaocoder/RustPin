@@ -8,6 +8,8 @@
 - **Linux / 信创采集后端（X11）**：基于纯 Rust 的 `x11rb`，RandR 1.5 枚举显示器，`GetImage` 抓屏；线程内复用 X11 连接，框选高频采样不再重复握手。
 - **Electron 示例与自动化测试**：`examples/electron` 提供整屏、框选蒙层、复制、保存示例，以及纯 Node 冒烟（含 BGRA 通道顺序断言）与真实 Electron 进程测试。
 - **多架构构建流水线**：新增 `node-addon.yml`（Win x64/x86、macOS x64/arm64、Linux x64/arm64）与 `node-addon-xinchuang.yml`（loongarch64 / mips64el 自建 runner），tag 构建自动附加产物到 GitHub Release。
+- **龙芯产物分新旧世界两版**：`linux-loong64-gnu`（新世界，zigbuild 交叉，glibc 2.36）与 `linux-loong64-legacy-gnu`（旧世界，QEMU 里用龙芯 rustup 原生编译，glibc 2.28，覆盖麒麟 V10 SP3 2403 / Loongnix 20.x）。旧世界不能用官方 rustup（其 std 基线是 2.36），构建脚本 `scripts/build-loong64-legacy.sh` 会断言产物 GLIBC 需求不超过 2.28。
+- **信创架构改为 zigbuild 交叉构建**：`node-addon.yml` 新增 `build-linux-xinchuang` job，在托管 x86_64 runner 上用 `cargo-zigbuild` 直接产出 `linux-loong64-gnu`（glibc 2.36 基线）与 `linux-mips64el-gnu`（glibc 2.23 基线），不再依赖自建机器；构建后断言产物真实引用的 GLIBC 版本不超过声明基线。`node-addon-xinchuang.yml` 保留给 glibc 2.28 的 LoongArch 原生编译。
 
 ### 🚀 优化与性能
 - **采集层与平台解耦**：`rustpin-capture` 拆出 `backends` 模块，统一 `enumerate_displays` / `capture_display` / `capture_region` / `capture_window` 契约，Windows 桌面 App 的 DXGI 链路保持原样。

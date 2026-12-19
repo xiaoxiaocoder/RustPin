@@ -19,10 +19,16 @@ MACOSX_DEPLOYMENT_TARGET=12.0 \
 cargo build --profile node-release -p rustpin-napi --target x86_64-unknown-linux-gnu
 cargo build --profile node-release -p rustpin-napi --target aarch64-unknown-linux-gnu
 
-# 龙芯（需要 loongarch64 的 gcc 与 sysroot，推荐直接在龙芯机器上原生编译）
-cargo build --profile node-release -p rustpin-napi --target loongarch64-unknown-linux-gnu
+# 龙芯 loongarch64 —— 宿主机需要 zig（cargo-zigbuild 当链接器），见第 5 节
+cargo zigbuild --profile node-release -p rustpin-napi \
+  --target loongarch64-unknown-linux-gnu.2.36
 
 # mips64el（Tier 3，需要 nightly + rust-src）
+cargo +nightly zigbuild --profile node-release -p rustpin-napi \
+  --target mips64el-unknown-linux-gnuabi64.2.23 -Z build-std=std,panic_abort
+
+# 不想装 zig 的话，用系统交叉 gcc 也可以（但 glibc 基线由工具链 sysroot 决定）
+cargo build --profile node-release -p rustpin-napi --target loongarch64-unknown-linux-gnu
 cargo +nightly build --profile node-release -p rustpin-napi \
   --target mips64el-unknown-linux-gnuabi64 -Z build-std=std,panic_abort
 ```
@@ -111,26 +117,98 @@ w  gettid                 (GLIBC_2.30)
 
 只有目标机 glibc < 2.17（CentOS 7 是 2.17，刚好够）时才需要更老的构建环境。
 
-## 5. 自建 runner（loongarch64 / mips64el）
+## 5. 信创架构（loongarch64 / mips64el）
 
-GitHub 托管 runner 没有这些架构，需要在目标机器（或同架构机器）上注册：
+这两个架构 GitHub 托管的 runner 都没有，但**不一定要自建机器**：本项目在 Linux 上的采集后端是
+纯 Rust 的 `x11rb`，没有任何 C 依赖，所以用 `cargo-zigbuild` 在 x86_64 上交叉就能出 `.node`。
+CI 里的 `build-linux-xinchuang` job 就是这么跑的。
+
+```bash
+cargo install cargo-zigbuild        # 或 taiki-e/install-action
+# zig 自带各版本的 glibc 桩库，省掉自己维护 sysroot
+cargo zigbuild --profile node-release -p rustpin-napi \
+  --target loongarch64-unknown-linux-gnu.2.36
+cargo +nightly zigbuild --profile node-release -p rustpin-napi \
+  --target mips64el-unknown-linux-gnuabi64.2.23 -Z build-std=std,panic_abort
+```
+
+### glibc 基线的真实下限由架构决定
+
+| 架构 | zig 能提供的最低 glibc | 本项目选定 | 说明 |
+| --- | --- | --- | --- |
+| x86_64 / aarch64 | 2.2.5 起全都有 | 用 bullseye 容器（2.31），产物实际只要求 2.17 | 不需要 zigbuild |
+| loongarch64（新世界） | **2.36** | 2.36 | 上游 glibc 从 2.36 才加入 LoongArch，问 2.28/2.23 会被 zig 拒绝 |
+| mips64el | 2.23 可用（更低未测） | 2.23 | 产物实际只引用到 `GLIBC_2.18` |
+
+loongarch64 问 2.28 时 zig 的报错是明确的：
+
+```
+error: unable to provide libc for target "loongarch64-linux.5.19...7.2-gnu.2.28"
+info: zig can provide libc for related target loongarch64-linux.5.19.0-gnu.2.36
+```
+
+**所以龙芯要分清两类机器**：
+
+- **新世界**（glibc ≥ 2.36：Loongnix 2023+、Debian loong64、openEuler 24+）→ 用 zigbuild 的 2.36 产物
+  `rustpin.linux-loong64-gnu.node`，上面的交叉命令直接出；
+- **旧世界**（glibc 2.28，ABI 1.0：麒麟 V10 SP3 2403、Loongnix 20.x）→ 2.36 产物会报
+  `GLIBC_2.36 not found`，需要单独一份 `rustpin.linux-loong64-legacy-gnu.node`，见下一节。
+
+两个产物**不能互换**：旧世界是 La64 ABI 1.0 + 2.28 的符号版本表，新世界把 ABI 和 libc 都换过一轮。
+
+另外，验证基线时要做**完整链接**再探一次，`zig cc -target ... -c` 只会给出假阳性：
+
+```bash
+echo 'int f(void){return 1;}' > /tmp/probe.c
+zig cc -target loongarch64-linux-gnu.2.28 /tmp/probe.c -o /tmp/probe   # 这里才会报错
+```
+
+### 旧世界产物（glibc 2.28，QEMU 原生编译）
+
+关键点：**旧世界不能用官方 rustup**。官方 loongarch64 的 `std` 基线是 glibc 2.36，
+装上去编出来的东西在麒麟 V10 上加载即失败。必须用龙芯自己的源 `rust-lang.loongnix.cn`，
+它按旧世界 ABI 分发 `std`。
+
+CI 里的 `build-linux-loong64-legacy` job 走「镜像决定世界」这条路：
+
+| 项 | 取值 |
+| --- | --- |
+| 构建镜像 | `cr.loongnix.cn/library/debian:buster`（旧世界、glibc 2.28，公开可拉） |
+| 有麒麟授权时 | `cr.kylinos.cn/kylin/kylin-server-micro:v10sp3-2403` |
+| 执行方式 | `docker/setup-qemu-action` 注册 binfmt → `docker run --platform linux/loong64` |
+| 工具链 | `https://rust-lang.loongnix.cn/rustup-init.sh`（**不是** `sh.rustup.rs`） |
+| 触发 | tag / 手动必跑；普通 push 需设仓库变量 `RUSTPIN_BUILD_LOONGARCH_LEGACY=true` |
+
+脚本是 `scripts/build-loong64-legacy.sh`（POSIX sh，容器内执行）。本机 loongarch64 机器上
+也可以直接跑它，不需要容器。
+
+三个已知风险（按概率排）：
+
+1. **旧世界镜像的 apt 源可能已 EOL**，装不上 `gcc`。脚本只在 `cc` 缺失时才装，失败会明确报错；
+   这时换 `kylin-server-minimal` 或挂内网源。
+2. **麒麟 V10 自带 GCC 7.3 / binutils 2.31**，可能链不动旧世界 Rust 的目标文件
+   （报 `R_LARCH_*` 重定位不支持）。脚本第一步会打印 `cc`/`ld` 版本，先看这个。
+3. **QEMU 下编译很慢**（首次 30~60 分钟），`.ci` 目录（`CARGO_HOME` + `RUSTUP_HOME` + `target`）
+   整体做了 `actions/cache`，第二次起会快得多。
+
+### 自建 runner（备选，需要真机时）
 
 ```bash
 mkdir actions-runner && cd actions-runner
-curl -O -L https://github.com/actions/runner/releases/download/v2.319.1/actions-runner-linux-<arch>.tar.gz
+curl -O -L https://github.com/actions/runner/releases/download/v2.339.1/actions-runner-linux-<arch>.tar.gz
 tar xzf actions-runner-linux-<arch>.tar.gz
 ./config.sh --url https://github.com/xiaoxiaocoder/RustPin --token <RUNNER_TOKEN> \
   --labels linux,loongarch64      # mips64el 机器改成 linux,mips64el
 ./run.sh                          # 或注册成 systemd 服务
 ```
 
-注册好后，`.github/workflows/node-addon-xinchuang.yml` 里的
+注册好后，`.github/workflows/node-addon-xinchuang.yml`（手动触发）里的
 `runs-on: [self-hosted, linux, loongarch64]` 会自动匹配。
 
 ### mips64el 注意事项
 
 - `mips64el-unknown-linux-gnuabi64` 是 Tier 3，官方不分发 `rust-std`，必须
-  `rustup component add rust-src` + `-Z build-std=std,panic_abort`。
+  `rustup component add rust-src` + `-Z build-std=std,panic_abort`（zigbuild 交叉时也一样）。
 - 机器上需要有 `mips64el-linux-gnuabi64-gcc` 作为链接器（`apt install gcc-mips64el-linux-gnuabi64`）。
 - 也可以在 x86 上用 `qemu-mips64el` + 交叉工具链，但编译速度会慢一个数量级。
 

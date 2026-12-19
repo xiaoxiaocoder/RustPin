@@ -143,7 +143,7 @@ cargo build --release
 | --- | --- | --- | --- |
 | 整屏 / 区域 / 多屏截图 | GDI（Win7 可用） | CoreGraphics | X11 `GetImage` |
 | 窗口截图 | `PrintWindow` | `CGWindowListCreateImage` | 窗口 drawable |
-| 架构 | x64 / x86（Win7 SP1+） | x64 / arm64（macOS 12+） | x64 / arm64 / loongarch64 / mips64el |
+| 架构 | x64 / x86（Win7 SP1+） | x64 / arm64（macOS 12+） | x64 / arm64（glibc ≥2.17）/ loongarch64（新世界 2.36+、旧世界 2.28）/ mips64el（2.23+） |
 
 ```bash
 cd examples/electron
