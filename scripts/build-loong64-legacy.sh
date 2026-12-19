@@ -26,10 +26,24 @@ if [ ! -x "$(command -v cc || echo /nonexistent)" ]; then
   echo "== 安装 gcc/binutils =="
   if command -v apt-get >/dev/null 2>&1; then
     apt-get update || true
-    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      gcc binutils libc6-dev ca-certificates curl || {
-        echo "::error::无法安装 gcc/binutils，旧世界镜像源可能需要换源"; exit 1; }
+    # QEMU 用户态模拟下 dpkg 的 pty 进度上报会卡进
+    # "select() returned error: Invalid argument" 死循环（一次能刷出 190MB 日志），
+    # Dpkg::Use-Pty=0 关掉 pty 即可；外面再套 timeout，防止把 job 预算耗在刷屏上。
+    timeout 1800 env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      -o Dpkg::Use-Pty=0 \
+      -o "Dpkg::Options::=--force-confdef" \
+      -o "Dpkg::Options::=--force-confold" \
+      gcc binutils libc6-dev || {
+        echo "::error::无法安装 gcc/binutils（旧世界镜像源不可用，或 QEMU + dpkg 冲突），详见日志"
+        exit 1
+      }
   fi
+fi
+
+# 缺 cc 时 Rust 链接一定失败，早失败早排查。
+if ! command -v cc >/dev/null 2>&1; then
+  echo "::error::容器里仍然没有 cc，无法链接 loongarch64 产物"
+  exit 1
 fi
 
 # 2) 龙芯 Rust（旧世界 / ABI 1.0）。绝对不要用 https://sh.rustup.rs。
