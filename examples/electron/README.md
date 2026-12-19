@@ -40,3 +40,18 @@ xvfb-run --auto-servernum --server-args="-screen 0 1280x800x24" node test/smoke.
 
 > 注意：`native.js` 会把 cargo 产出的 `librustpin_napi.so/.dylib/dll` 复制成临时 `.node` 再加载，
 > 因为 Node 只认 `.node` 扩展名。打包发布时直接用 `artifacts/` 里已改名的文件即可。
+
+## 龙芯（loongarch64）的两份产物别拿错
+
+同一台龙芯机器只吃其中一份，装错会直接 `GLIBC_2.x not found`：
+
+| 机器 | 用哪个文件 | 基线 |
+| --- | --- | --- |
+| 新世界：Loongnix 2023+ / Debian loong64 | `rustpin.linux-loong64-gnu.node` | glibc ≥ 2.36 |
+| 旧世界：麒麟 V10 SP3 2403 / Loongnix 20.x | `rustpin.linux-loong64-legacy-gnu.node` | glibc 2.28，ABI 1.0 |
+
+`native.js` 自动探测只认新世界那个名字，装旧世界那份要显式指定路径：
+
+```bash
+RUSTPIN_NATIVE_PATH=/path/to/rustpin.linux-loong64-legacy-gnu.node npm test
+```
