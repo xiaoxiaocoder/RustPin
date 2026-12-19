@@ -4,7 +4,8 @@ name: Node Addon
 #   win32-x64-msvc / win32-ia32-msvc（Rust 1.77.2，兼容 Windows 7）
 #   darwin-x64 / darwin-arm64
 #   linux-x64-gnu / linux-arm64-gnu（Debian bullseye 容器，glibc 2.31 基线）
-# 信创 loongarch64 / mips64el 见 node-addon-xinchuang.yml（自建 runner）。
+#   linux-loong64-gnu（新世界 zigbuild 交叉，glibc 2.36）/ linux-loong64-legacy-gnu（旧世界 QEMU 原生，glibc 2.28）
+#   linux-mips64el-gnu（zigbuild 交叉，glibc 2.23）
 
 on:
   push:
@@ -217,6 +218,204 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  build-linux-xinchuang:
+    # 信创 CPU 架构的交叉构建，全部跑在 GitHub 托管的 x86_64 runner 上，不需要自建机器。
+    # 用 zig 自带的 glibc 桩库当 sysroot（省掉自己维护交叉工具链），由 cargo-zigbuild 接进 cargo。
+    #   loongarch64 → glibc 2.36 基线：上游 glibc 从 2.36 才加入 LoongArch，
+    #                 2.28 / 2.23 在 zig 里直接报 "unable to provide libc"，
+    #                 所以麒麟 V10 / Loongnix 20.3 那种 2.28 回移版仍须原生编译（见 node-addon-xinchuang.yml）。
+    #   mips64el    → glibc 2.23 基线：实测产物只引用到 GLIBC_2.18，留了余量。
+    name: ${{ matrix.artifact }}
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - artifact: linux-loong64-gnu
+            target: loongarch64-unknown-linux-gnu
+            zig_target: loongarch64-linux-gnu.2.36
+            glibc: "2.36"
+            rust: stable
+          - artifact: linux-mips64el-gnu
+            target: mips64el-unknown-linux-gnuabi64
+            zig_target: mips64el-linux-gnuabi64.2.23
+            glibc: "2.23"
+            rust: nightly
+    env:
+      # 钉死 zig 版本：各架构的 glibc 版本表随 zig 版本变化，漂移会让产物基线悄悄改变。
+      ZIG_VERSION: "0.17.1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust (stable, std 由 rustup 提供)
+        if: matrix.rust == 'stable'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Setup Rust (nightly + rust-src，Tier 3 目标需要 build-std)
+        if: matrix.rust == 'nightly'
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+
+      - name: Setup cargo-zigbuild
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+
+      # 必须做完整链接：只加 -c 时 zig 不会去取目标架构的 libc 桩，
+      # 会给出「能编」的假阳性（loongarch64.2.23 的 -c 就是通过的）。
+      - name: Probe libc stubs for this target
+        run: |
+          zig version
+          echo 'int f(void){return 1;}' > /tmp/probe.c
+          zig cc -target ${{ matrix.zig_target }} /tmp/probe.c -o /tmp/probe
+          file /tmp/probe
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: node-addon-${{ matrix.artifact }}
+
+      - name: Build addon (cargo zigbuild)
+        run: |
+          set -euo pipefail
+          args=(--profile node-release -p rustpin-napi
+                --target "${{ matrix.target }}.${{ matrix.glibc }}" --locked)
+          if [ "${{ matrix.rust }}" = "nightly" ]; then
+            cargo +nightly zigbuild "${args[@]}" -Z build-std=std,panic_abort
+          else
+            cargo zigbuild "${args[@]}"
+          fi
+
+      - name: Package artifact
+        run: node scripts/package-native.mjs --target ${{ matrix.target }} --suffix ${{ matrix.artifact }}
+
+      # 断言产物真实引用的 GLIBC 版本不超过声明的基线，
+      # 防止「声明 2.23 但实际链进 2.34 符号」这种到了信创机器才炸的情况。
+      - name: Verify glibc baseline
+        run: |
+          set -euo pipefail
+          file="artifacts/rustpin.${{ matrix.artifact }}.node"
+          file "$file"
+          req=$(readelf -V "$file" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -Vu | tail -1)
+          echo "产物实际最高需求 GLIBC_${req}（声明基线 ${{ matrix.glibc }}）"
+          highest=$(printf '%s\n%s\n' "$req" "${{ matrix.glibc }}" | sort -V | tail -1)
+          [ "$highest" = "${{ matrix.glibc }}" ] || {
+            echo "::error::产物要求 GLIBC_${req}，超过声明基线 ${{ matrix.glibc }}"; exit 1; }
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustpin-${{ matrix.artifact }}
+          path: |
+            artifacts/rustpin.${{ matrix.artifact }}.node
+            artifacts/rustpin.${{ matrix.artifact }}.node.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+  build-linux-loong64-legacy:
+    # 龙芯「旧世界」产物：麒麟 V10 SP3 2403 / Loongnix 20.x，glibc 2.28，ABI 1.0。
+    # 与上面 zigbuild 出的 2.36（新世界）二进制互不兼容，用 -legacy- 后缀区分文件名。
+    # 必须原生编译：官方 rustup 的 loongarch64 std 基线是 glibc 2.36，
+    # 旧世界只能走龙芯自己的 rustup 源（rust-lang.loongnix.cn），所以这里用 QEMU 跑 loong64 容器。
+    # 触发：tag / 手动必跑；普通 push 需要把仓库变量 RUSTPIN_BUILD_LOONGARCH_LEGACY 设为 true
+    # （QEMU 下全量编译可能要 30~60 分钟，不适合每次 push 都跑）。
+    name: linux-loong64-legacy-gnu
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || vars.RUSTPIN_BUILD_LOONGARCH_LEGACY == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    # 旧世界链路有若干外部不确定因素（镜像源、旧 binutils 的重定位支持），
+    # 失败时不要连带把 win/linux 的发布拖红。
+    continue-on-error: true
+    env:
+      # 没有麒麟镜像仓库账号，用龙芯公开的 debian:buster（同为旧世界、glibc 2.28）。
+      # 拿到 cr.kylinos.cn 授权后可换成 cr.kylinos.cn/kylin/kylin-server-micro:v10sp3-2403。
+      BUILD_IMAGE: cr.loongnix.cn/library/debian:buster
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup QEMU (binfmt for loongarch64)
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: all
+
+      - name: Check binfmt handler
+        run: ls /proc/sys/fs/binfmt_misc/ | grep -i loongarch64
+
+      - name: Pull loong64 build image
+        run: docker pull --platform linux/loong64 "$BUILD_IMAGE"
+
+      - name: Probe image (glibc / gcc / ld)
+        run: |
+          docker run --rm --platform linux/loong64 "$BUILD_IMAGE" /bin/sh -c '
+            . /etc/os-release; echo "OS: ${PRETTY_NAME:-unknown}"
+            (ldd --version 2>/dev/null | head -1) || echo "ldd: 缺失"
+            (cc --version 2>/dev/null | head -1) || echo "cc: 缺失（脚本会尝试安装）"
+            (ld --version 2>/dev/null | head -1) || echo "ld: 缺失"'
+
+      # QEMU 下编 Rust 依赖极慢，把 CARGO_HOME / RUSTUP_HOME / target 整体缓存是收益最大的一步。
+      - name: Cache loong64 toolchain and target
+        uses: actions/cache@v4
+        with:
+          path: .ci
+          key: la64-legacy-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            la64-legacy-
+
+      - name: Build inside loong64 container
+        run: |
+          mkdir -p .ci/cargo .ci/rustup .ci/target artifacts
+          docker run --rm --platform linux/loong64 \
+            -v "$PWD":/work -w /work \
+            -e CARGO_HOME=/work/.ci/cargo \
+            -e RUSTUP_HOME=/work/.ci/rustup \
+            -e CARGO_TARGET_DIR=/work/.ci/target \
+            -e CARGO_TERM_COLOR=always \
+            "$BUILD_IMAGE" /bin/sh /work/scripts/build-loong64-legacy.sh
+
+      - name: Package artifact
+        run: |
+          set -euo pipefail
+          so=.ci/target/node-release/librustpin_napi.so
+          cp "$so" artifacts/rustpin.linux-loong64-legacy-gnu.node
+          cd artifacts
+          sha256sum rustpin.linux-loong64-legacy-gnu.node > rustpin.linux-loong64-legacy-gnu.node.sha256
+          ls -l
+
+      # 旧世界产物必须真的落在 2.28 以内：一旦误用了官方 rustup 的 std，
+      # 这里会读到 GLIBC_2.36 并直接失败，而不是等用户装到麒麟上才炸。
+      - name: Verify glibc baseline (2.28)
+        run: |
+          set -euo pipefail
+          file="artifacts/rustpin.linux-loong64-legacy-gnu.node"
+          file "$file"
+          req=$(readelf -W --version-info "$file" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -Vu | tail -1)
+          echo "产物实际最高需求 GLIBC_${req}（旧世界基线 2.28）"
+          highest=$(printf '%s\n%s\n' "$req" "2.28" | sort -V | tail -1)
+          [ "$highest" = "2.28" ] || {
+            echo "::error::产物要求 GLIBC_${req}，超过旧世界基线 2.28（是否误用了官方 rustup？）"; exit 1; }
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustpin-linux-loong64-legacy-gnu
+          path: |
+            artifacts/rustpin.linux-loong64-legacy-gnu.node
+            artifacts/rustpin.linux-loong64-legacy-gnu.node.sha256
+          if-no-files-found: error
+          retention-days: 14
+
   smoke-linux:
     name: smoke-linux-x64
     runs-on: ubuntu-22.04
@@ -262,7 +461,7 @@ jobs:
     # always()：macOS runner 拿不到时也要把已有的 win/linux 产物发出去，
     # 下面会打印缺失清单，避免「悄悄少一个架构」。
     if: always() && startsWith(github.ref, 'refs/tags/v')
-    needs: [build-windows, build-macos, build-linux]
+    needs: [build-windows, build-macos, build-linux, build-linux-xinchuang, build-linux-loong64-legacy]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -276,7 +475,7 @@ jobs:
       - name: List
         run: |
           ls -lh artifacts
-          for suffix in win32-x64-msvc win32-ia32-msvc darwin-x64 darwin-arm64 linux-x64-gnu linux-arm64-gnu; do
+          for suffix in win32-x64-msvc win32-ia32-msvc darwin-x64 darwin-arm64 linux-x64-gnu linux-arm64-gnu linux-loong64-gnu linux-loong64-legacy-gnu linux-mips64el-gnu; do
             [ -f "artifacts/rustpin.$suffix.node" ] || echo "::warning::缺少 rustpin.$suffix.node（对应构建 job 未成功）"
           done
 

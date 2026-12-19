@@ -1,7 +1,13 @@
-name: Node Addon (信创)
+name: Node Addon (信创原生编译)
 
-# 信创 CPU 架构的 `.node` 构建。GitHub 托管 runner 没有 loongarch64 / mips64el 机器，
-# 因此这里走**自建 runner**（runner label 分别打 `loongarch64` / `mips64el`）。
+# 本 workflow 只用于「zigbuild 交叉覆盖不到的场合」：**glibc 2.28 的 LoongArch 机器**
+# （麒麟 V10 loongarch 版、Loongnix 20.3 这类「glibc 2.28 + LoongArch 回移补丁」的发行版）。
+# 上游 glibc 从 2.36 才支持 LoongArch，所以 zig 只能给到 2.36 基线，在 2.28 机器上会
+# 报 GLIBC_2.36 not found —— 唯一出路是在目标架构上原生编译。
+#
+# 其余情况请用主 workflow 的 `build-linux-xinchuang` job（托管的 x86_64 runner + cargo-zigbuild）：
+#   loongarch64 → glibc 2.36 交叉产物
+#   mips64el    → glibc 2.23 交叉产物（已实测，无需自建机器）
 #
 # 自建 runner 准备方式见 docs/cross-build.md，最简单的两条命令：
 #   ./config.sh --url https://github.com/<owner>/RustPin --token <token> --labels linux,loongarch64
