@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod canvas;
+mod capture_once;
 mod color_picker;
 mod config;
 mod countdown;
@@ -666,6 +667,13 @@ impl AppController {
 fn main() {
     logging::init_logging();
     enable_per_monitor_v2();
+
+    // 外部程序（Electron 的 .node 模块、脚本等）只需要一次框选结果时走这条路径：
+    // 不抢单实例锁、不建托盘、不注册全局热键，选完把 PNG 写盘就退出。
+    if let Some(options) = capture_once::parse_args(std::env::args()) {
+        let code = capture_once::run(options);
+        std::process::exit(code);
+    }
 
     let _instance = match SingleInstance::acquire() {
         Ok(lock) => lock,
