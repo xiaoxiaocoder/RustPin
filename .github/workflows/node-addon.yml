@@ -272,12 +272,12 @@ jobs:
         with:
           tool: cargo-zigbuild
 
-      # 必须做完整链接：只加 -c 时 zig 不会去取目标架构的 libc 桩，
-      # 会给出「能编」的假阳性（loongarch64.2.23 的 -c 就是通过的）。
+      # 必须做完整链接，且探针要有 main：只加 -c 时 zig 不会去取目标架构的 libc 桩，
+      # 会给出「能编」的假阳性；没有 main 则只会得到 undefined symbol: main 这种噪音错误。
       - name: Probe libc stubs for this target
         run: |
           zig version
-          echo 'int f(void){return 1;}' > /tmp/probe.c
+          echo 'int main(void){return 0;}' > /tmp/probe.c
           zig cc -target ${{ matrix.zig_target }} /tmp/probe.c -o /tmp/probe
           file /tmp/probe
 
