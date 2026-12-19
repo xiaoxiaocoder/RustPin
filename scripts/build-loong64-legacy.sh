@@ -29,6 +29,8 @@ if [ ! -x "$(command -v cc || echo /nonexistent)" ]; then
   # Use-Pty=0 也压不住。所以这里不跑 dpkg 的 configure/maintainer scripts，
   # 而是把 .deb 下载下来直接解包到 /：链接只需要 cc1、ld、crt 对象和头文件，不需要 postinst。
   LEGACY_PKGS="gcc gcc-8 cpp-8 binutils binutils-loongarch64-linux-gnu libc6-dev libc-dev-bin linux-libc-dev libgcc-8-dev libgcc1 libstdc++6 libisl19 libmpfr6 libmpc3"
+  # apt-get download 依赖包索引，镜像里 /var/lib/apt/lists 可能是空的，先 update（纯网络操作，不碰 dpkg）。
+  apt-get update || true
   rm -rf /tmp/legacy-debs
   mkdir -p /tmp/legacy-debs
   cd /tmp/legacy-debs
