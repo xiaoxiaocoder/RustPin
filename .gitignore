@@ -27,3 +27,6 @@ examples/electron/artifacts/
 
 # 打包产物（CI 与本地产出，不入库）
 /artifacts/
+
+# npm 安装 electron 依赖时生成，示例不需要锁定
+/examples/electron/package-lock.json

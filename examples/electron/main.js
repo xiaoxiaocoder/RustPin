@@ -1,5 +1,6 @@
 'use strict';
 
+const fs = require('fs');
 const path = require('path');
 const { app, BrowserWindow, clipboard, ipcMain, nativeImage, dialog } = require('electron');
 
@@ -143,30 +144,125 @@ ipcMain.handle('rustpin:save', async (_event, image) => {
   return ensureNative().savePng(image, target.filePath);
 });
 
+ipcMain.handle('rustpin:copy-png', (_event, payload) => {
+  clipboard.writeImage(nativeImage.createFromDataURL(payload.dataUrl));
+  return true;
+});
+
+ipcMain.handle('rustpin:save-png', async (_event, payload) => {
+  const target = await dialog.showSaveDialog(mainWindow, {
+    title: '保存截图',
+    defaultPath: path.join(app.getPath('pictures'), `RustPin-${Date.now()}.png`),
+    filters: [{ name: 'PNG', extensions: ['png'] }],
+  });
+  if (target.canceled || !target.filePath) return null;
+  fs.writeFileSync(target.filePath, pngBuffer(payload.dataUrl));
+  return target.filePath;
+});
+
+/**
+ * 原生蒙层截图：Windows 上调起 `rustpin.exe --capture-overlay`，
+ * 由 RustPin 桌面版自己的 Win32 蒙层完成框选 + 标注，这里只把 PNG 读回来。
+ * 其它平台会直接抛错（宿主应退回 `selectRegion` 的 HTML 蒙层）。
+ */
+ipcMain.handle('rustpin:capture-native-overlay', async (_event, options = {}) => {
+  const api = ensureNative();
+  if (typeof api.captureNativeOverlayAsync !== 'function') {
+    throw new Error('当前原生模块版本不支持原生蒙层');
+  }
+  const hideMain = options.hideMainWindow !== false;
+  if (hideMain && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.hide();
+    // 让隐藏动作先落到屏幕上，否则蒙层的桌面快照里还会留下示例窗口。
+    await new Promise((resolve) => setTimeout(resolve, 120));
+  }
+
+  try {
+    const result = await api.captureNativeOverlayAsync({
+      appPath: options.appPath,
+      output: options.output,
+      copy: options.copy === true,
+      snapWindows: options.snapWindows !== false,
+      timeoutMs: options.timeoutMs,
+    });
+    if (result.cancelled) return { cancelled: true };
+    if (result.color) return { cancelled: false, color: result.color };
+    if (!result.path) throw new Error(`原生蒙层没有返回 PNG（退出码 ${result.exitCode}）`);
+
+    const dataUrl = `data:image/png;base64,${fs.readFileSync(result.path).toString('base64')}`;
+    // 没指定 output 时是模块自己造的临时文件，读回来就删掉。
+    if (!options.output) {
+      try {
+        fs.unlinkSync(result.path);
+      } catch {
+        /* 临时文件删不掉不影响结果 */
+      }
+    }
+    return {
+      cancelled: false,
+      dataUrl,
+      width: result.width,
+      height: result.height,
+      x: 0,
+      y: 0,
+      scaleFactor: 1,
+      png: true,
+      nativeOverlay: true,
+      appPath: result.appPath,
+    };
+  } finally {
+    if (hideMain && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  }
+});
+
 ipcMain.handle('rustpin:select-region', async () => {
   const image = await openRegionSelector();
   return imagePayload(image);
 });
 
-// 蒙层里的拖拽结果：CSS 像素 → 物理像素，再调原生区域截图。
-ipcMain.handle('overlay:selection', (_event, payload) => {
-  if (!pendingSelection) return null;
-  const { resolve, reject } = pendingSelection;
-  pendingSelection = null;
-  closeOverlays();
+// 蒙层提交：选区和标注已经在渲染进程合成为物理分辨率 PNG，
+// 这里只负责写剪贴板/落盘，并把结果回传给主窗口预览。
+function pngBuffer(dataUrl) {
+  return Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64');
+}
 
-  const scale = payload.display.scaleFactor || 1;
-  const x = Math.round(payload.display.x + payload.rect.x * scale);
-  const y = Math.round(payload.display.y + payload.rect.y * scale);
-  const width = Math.max(1, Math.round(payload.rect.width * scale));
-  const height = Math.max(1, Math.round(payload.rect.height * scale));
+ipcMain.handle('overlay:commit', async (_event, payload) => {
+  const { action, png } = payload;
+  const result = {
+    dataUrl: png,
+    width: payload.width,
+    height: payload.height,
+    x: payload.display.x + payload.x,
+    y: payload.display.y + payload.y,
+    scaleFactor: payload.display.scaleFactor,
+    png: true,
+    savedPath: null,
+  };
 
-  try {
-    resolve(ensureNative().captureRegion(x, y, width, height));
-  } catch (err) {
-    reject(err);
+  if (action === 'copy') {
+    clipboard.writeImage(nativeImage.createFromDataURL(png));
+  } else if (action === 'save') {
+    const target = await dialog.showSaveDialog(mainWindow, {
+      title: '保存截图',
+      defaultPath: path.join(app.getPath('pictures'), `RustPin-${Date.now()}.png`),
+      filters: [{ name: 'PNG', extensions: ['png'] }],
+    });
+    if (!target.canceled && target.filePath) {
+      fs.writeFileSync(target.filePath, pngBuffer(png));
+      result.savedPath = target.filePath;
+    }
   }
-  return true;
+
+  if (pendingSelection) {
+    const { resolve } = pendingSelection;
+    pendingSelection = null;
+    resolve(result);
+  }
+  closeOverlays();
+  return result;
 });
 
 ipcMain.handle('overlay:cancel', () => {

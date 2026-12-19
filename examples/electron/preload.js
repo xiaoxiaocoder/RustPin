@@ -9,12 +9,15 @@ contextBridge.exposeInMainWorld('rustpin', {
   captureRegion: (rect) => ipcRenderer.invoke('rustpin:capture-region', rect),
   captureAll: () => ipcRenderer.invoke('rustpin:capture-all'),
   selectRegion: () => ipcRenderer.invoke('rustpin:select-region'),
+  captureNativeOverlay: (options) => ipcRenderer.invoke('rustpin:capture-native-overlay', options),
   copy: (image) => ipcRenderer.invoke('rustpin:copy', image),
   save: (image) => ipcRenderer.invoke('rustpin:save', image),
+  copyPng: (payload) => ipcRenderer.invoke('rustpin:copy-png', payload),
+  savePng: (payload) => ipcRenderer.invoke('rustpin:save-png', payload),
 });
 
 contextBridge.exposeInMainWorld('rustpinOverlay', {
   onInit: (handler) => ipcRenderer.on('overlay:init', (_event, payload) => handler(payload)),
-  select: (payload) => ipcRenderer.invoke('overlay:selection', payload),
+  commit: (payload) => ipcRenderer.invoke('overlay:commit', payload),
   cancel: () => ipcRenderer.invoke('overlay:cancel'),
 });

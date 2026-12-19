@@ -4,46 +4,235 @@
     <meta charset="utf-8" />
     <style>
       * { margin: 0; padding: 0; box-sizing: border-box; }
-      html, body { width: 100%; height: 100%; overflow: hidden; cursor: crosshair; }
-      #shot { position: absolute; inset: 0; width: 100%; height: 100%; user-select: none; -webkit-user-drag: none; }
-      #dim { position: absolute; inset: 0; background: rgba(10, 12, 16, 0.45); }
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        cursor: crosshair;
+        background: transparent;
+        font: 12px/1.5 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+        color: #e6e9ef;
+        user-select: none;
+      }
+
+      #shot {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        -webkit-user-drag: none;
+      }
+
+      /* 四块遮罩（不覆盖选区），比 box-shadow 方案在超大分辨率下更省 */
+      .mask {
+        position: absolute;
+        background: rgba(9, 11, 15, 0.55);
+        pointer-events: none;
+      }
+      #mask-t { left: 0; right: 0; top: 0; }
+      #mask-b { left: 0; right: 0; bottom: 0; }
+      #mask-l { left: 0; top: 0; bottom: 0; }
+      #mask-r { right: 0; top: 0; bottom: 0; }
+
+      #annot {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+      }
+
+      /* 十字辅助线 */
+      #cross-h,
+      #cross-v {
+        position: absolute;
+        background: rgba(47, 124, 246, 0.5);
+        pointer-events: none;
+        display: none;
+      }
+      #cross-h { height: 1px; left: 0; right: 0; }
+      #cross-v { width: 1px; top: 0; bottom: 0; }
+
       #sel {
         position: absolute;
         display: none;
         border: 1px solid #2f7cf6;
-        box-shadow: 0 0 0 9999px rgba(10, 12, 16, 0.45);
         background: transparent;
       }
+      #sel.ready { cursor: move; }
+
+      .handle {
+        position: absolute;
+        width: 7px;
+        height: 7px;
+        border: 1px solid #2f7cf6;
+        background: #fff;
+        border-radius: 1px;
+        display: none;
+      }
+      #sel.ready .handle { display: block; }
+      .handle[data-dir="nw"] { left: -4px; top: -4px; cursor: nwse-resize; }
+      .handle[data-dir="n"] { left: 50%; top: -4px; margin-left: -4px; cursor: ns-resize; }
+      .handle[data-dir="ne"] { right: -4px; top: -4px; cursor: nesw-resize; }
+      .handle[data-dir="e"] { right: -4px; top: 50%; margin-top: -4px; cursor: ew-resize; }
+      .handle[data-dir="se"] { right: -4px; bottom: -4px; cursor: nwse-resize; }
+      .handle[data-dir="s"] { left: 50%; bottom: -4px; margin-left: -4px; cursor: ns-resize; }
+      .handle[data-dir="sw"] { left: -4px; bottom: -4px; cursor: nesw-resize; }
+      .handle[data-dir="w"] { left: -4px; top: 50%; margin-top: -4px; cursor: ew-resize; }
+
+      .pill {
+        position: absolute;
+        padding: 3px 7px;
+        border-radius: 4px;
+        background: rgba(15, 17, 21, 0.88);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        font: 11px/1.5 ui-monospace, Consolas, monospace;
+        pointer-events: none;
+        white-space: nowrap;
+      }
+      #size { display: none; }
+
       #hint {
         position: absolute;
         left: 50%;
-        top: 24px;
+        top: 26px;
         transform: translateX(-50%);
-        padding: 6px 12px;
+        padding: 7px 14px;
         border-radius: 999px;
-        background: rgba(15, 17, 21, 0.8);
-        color: #e6e9ef;
-        font: 12px/1.5 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+        background: rgba(15, 17, 21, 0.82);
+        border: 1px solid rgba(255, 255, 255, 0.08);
         pointer-events: none;
+        white-space: nowrap;
       }
-      #size {
+      #hint b { color: #7fb0ff; font-weight: 600; }
+
+      /* 放大镜 + 取色 */
+      #mag {
         position: absolute;
         display: none;
-        padding: 2px 6px;
-        border-radius: 4px;
-        background: rgba(15, 17, 21, 0.85);
-        color: #e6e9ef;
-        font: 11px/1.5 ui-monospace, Consolas, monospace;
+        width: 132px;
+        border-radius: 8px;
+        overflow: hidden;
+        background: rgba(15, 17, 21, 0.94);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
         pointer-events: none;
+      }
+      #mag canvas { display: block; width: 130px; height: 92px; }
+      #mag .bar {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 6px;
+        font: 11px/1.4 ui-monospace, Consolas, monospace;
+      }
+      #mag .chip {
+        width: 12px;
+        height: 12px;
+        border-radius: 3px;
+        border: 1px solid rgba(255, 255, 255, 0.35);
+      }
+
+      /* 工具栏 */
+      #toolbar {
+        position: absolute;
+        display: none;
+        align-items: center;
+        gap: 2px;
+        padding: 5px;
+        border-radius: 9px;
+        background: rgba(17, 19, 24, 0.96);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+        cursor: default;
+      }
+      #toolbar button {
+        width: 30px;
+        height: 30px;
+        display: grid;
+        place-items: center;
+        border: none;
+        border-radius: 6px;
+        background: transparent;
+        color: #c9cfda;
+        cursor: pointer;
+        font-size: 13px;
+      }
+      #toolbar button:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
+      #toolbar button.on { background: #2f7cf6; color: #fff; }
+      #toolbar button:disabled { opacity: 0.35; cursor: not-allowed; }
+      #toolbar .sep { width: 1px; height: 18px; background: rgba(255, 255, 255, 0.12); margin: 0 3px; }
+
+      #text-input {
+        position: absolute;
+        display: none;
+        min-width: 60px;
+        padding: 2px 4px;
+        border: 1px dashed #2f7cf6;
+        outline: none;
+        background: rgba(15, 17, 21, 0.9);
+        color: #ffd166;
+        font: 14px/1.4 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+        resize: none;
+        overflow: hidden;
+        white-space: pre;
       }
     </style>
   </head>
   <body>
     <img id="shot" alt="" />
-    <div id="dim"></div>
-    <div id="sel"></div>
-    <div id="hint">拖动鼠标框选区域 · Esc 取消</div>
-    <div id="size"></div>
+
+    <div class="mask" id="mask-t"></div>
+    <div class="mask" id="mask-b"></div>
+    <div class="mask" id="mask-l"></div>
+    <div class="mask" id="mask-r"></div>
+
+    <canvas id="annot"></canvas>
+
+    <div id="cross-h"></div>
+    <div id="cross-v"></div>
+
+    <div id="sel">
+      <div class="handle" data-dir="nw"></div>
+      <div class="handle" data-dir="n"></div>
+      <div class="handle" data-dir="ne"></div>
+      <div class="handle" data-dir="e"></div>
+      <div class="handle" data-dir="se"></div>
+      <div class="handle" data-dir="s"></div>
+      <div class="handle" data-dir="sw"></div>
+      <div class="handle" data-dir="w"></div>
+    </div>
+
+    <div class="pill" id="size"></div>
+
+    <div id="mag">
+      <canvas id="mag-canvas" width="130" height="92"></canvas>
+      <div class="bar">
+        <span class="chip" id="mag-chip"></span>
+        <span id="mag-hex">#000000</span>
+        <span id="mag-pos" style="opacity: 0.6"></span>
+      </div>
+    </div>
+
+    <div id="toolbar">
+      <button data-tool="rect" title="矩形（R）">▭</button>
+      <button data-tool="ellipse" title="椭圆（O）">◯</button>
+      <button data-tool="arrow" title="箭头（A）">↗</button>
+      <button data-tool="pen" title="画笔（P）">✎</button>
+      <button data-tool="text" title="文字（T）">T</button>
+      <button data-tool="mosaic" title="马赛克（M）">▦</button>
+      <div class="sep"></div>
+      <button id="btn-undo" title="撤销（Ctrl+Z）">↶</button>
+      <button id="btn-ocr" title="OCR 文字识别（待实现）" disabled>OCR</button>
+      <div class="sep"></div>
+      <button id="btn-cancel" title="取消（Esc）">✕</button>
+      <button id="btn-copy" title="复制到剪贴板（Enter）">⧉</button>
+      <button id="btn-save" title="保存为 PNG（Ctrl+S）">⤓</button>
+    </div>
+
+    <div id="hint">拖动框选 · <b>Esc</b> 取消 · 选定后可标注</div>
+
+    <textarea id="text-input" rows="1" spellcheck="false"></textarea>
+
     <script src="./overlay.js"></script>
   </body>
 </html>

@@ -91,7 +91,8 @@
       </section>
       <aside>
         <h2>截图</h2>
-        <button class="primary" id="btn-region">框选截图（Esc 取消）</button>
+        <button class="primary" id="btn-region">框选截图（HTML 蒙层）</button>
+        <button id="btn-native">框选截图（原生蒙层 · Windows）</button>
         <button id="btn-primary">主屏整屏</button>
         <button id="btn-all">所有屏幕合成</button>
         <h2 style="margin-top: 18px">操作</h2>
@@ -100,6 +101,8 @@
         <h2 style="margin-top: 18px">显示器</h2>
         <pre id="displays">—</pre>
         <div class="meta" id="size"></div>
+        <div class="meta">原生蒙层需要同目录（或 PATH / <code>RUSTPIN_APP_PATH</code>）里有 <code>rustpin.exe</code>，
+          体验与桌面版一致：窗口吸附、放大镜取色、矩形/椭圆/箭头/画笔/文字/马赛克、快捷键。</div>
       </aside>
     </main>
     <script src="./index.js"></script>

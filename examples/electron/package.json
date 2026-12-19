@@ -9,7 +9,9 @@
     "start": "npm run build:native && electron .",
     "test": "npm run build:native && xvfb-run --auto-servernum node test/smoke.js",
     "test:electron": "npm run build:native && xvfb-run --auto-servernum electron test/electron-main.js",
-    "test:electron:win": "npm run build:native && electron test/electron-main.js"
+    "test:electron:win": "npm run build:native && electron test/electron-main.js",
+    "preview:overlay": "electron --no-sandbox test/overlay-preview.js",
+    "test:native-overlay": "node test/native-overlay-check.js"
   },
   "devDependencies": {
     "electron": "22.3.27"

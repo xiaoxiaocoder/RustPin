@@ -3,6 +3,8 @@
 ## [Unreleased] — Electron 原生模块与跨平台截图后端
 
 ### ✨ 新增功能
+- **原生蒙层：Electron 里调起 RustPin 桌面版的框选层**：`rustpin.exe --capture-overlay --output <png> [--copy] [--no-snap]` 新增一次性截图模式（不抢单实例锁、不建托盘、不注册热键），`.node` 侧对应 `captureNativeOverlay` / `captureNativeOverlayAsync`，返回合成好标注的 PNG，退出码区分 `0` 成功 / `2` 取消 / `3` 失败 / `5` 只取色；Electron 示例加「框选截图（原生蒙层）」入口并默认先隐藏宿主窗口。
+- **示例自带 HTML 蒙层**：`examples/electron/renderer/overlay.html` 按桌面版体验重写——四块遮罩、8 向手柄、尺寸标签、放大镜取色、矩形/椭圆/箭头/画笔/文字/马赛克、撤销、`Esc/Enter/Ctrl+S/Ctrl+Z`、方向键微调、单键切工具，选区与标注在渲染进程合成物理分辨率 PNG；新增 `test/overlay-preview.js` 做离屏渲染截图。
 - **新增 `rustpin-napi` 原生模块**：把截图内核编译成 Node-API 8 的 `.node`，Electron 22.3.24 ~ 22.3.27 可直接 `require`，无需 `electron-rebuild`；提供 `displays` / `captureDisplay` / `captureRegion` / `captureWindow` / `captureAll` / `crop` / `encodePng` / `savePng` 及对应 `*Async` 线程池版本。
 - **macOS 采集后端（CoreGraphics）**：枚举显示器、逐屏采集后按全局坐标合成跨屏选区，窗口截图走 `CGWindowListCreateImage`，并暴露屏幕录制权限探测/申请接口。
 - **Linux / 信创采集后端（X11）**：基于纯 Rust 的 `x11rb`，RandR 1.5 枚举显示器，`GetImage` 抓屏；线程内复用 X11 连接，框选高频采样不再重复握手。
@@ -26,6 +28,7 @@
 - 移除 `rustpin-core` / `rustpin-capture` 中的 `slice::as_chunks`（需 Rust 1.88），改用 `chunks_exact`。
 
 ### 📝 文档
+- `docs/electron-addon.md` 增加「原生蒙层」小节（CLI 契约、退出码、`extraResources` 分发写法、前台权限说明）
 - 新增 `docs/runner-setup.md`（自建 runner 注册、标签对齐、切换自建 Mac runner、验收与排错）
 - 新增 `docs/electron-addon.md`（接入、API、平台差异、性能与排错），并记录实测兼容性基线（Win7 导入表、glibc 2.17、macOS minos 12）、`docs/cross-build.md`（交叉编译、glibc 基线、自建 runner）、`docs/roadmap-addon.md`（OCR / 录屏 / Wayland 等待办）。
 

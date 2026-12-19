@@ -52,15 +52,36 @@ document.getElementById('btn-region').addEventListener('click', async () => {
   }
 });
 
+document.getElementById('btn-native').addEventListener('click', async () => {
+  try {
+    const payload = await window.rustpin.captureNativeOverlay({});
+    if (payload.cancelled) {
+      sizeLabel.textContent = '已取消';
+      return;
+    }
+    if (payload.color) {
+      sizeLabel.textContent = `取色：${payload.color}`;
+      return;
+    }
+    show(payload);
+  } catch (err) {
+    // 非 Windows 或找不到 rustpin.exe 时走这里，属于预期降级路径。
+    sizeLabel.textContent = `原生蒙层不可用：${err.message}`;
+  }
+});
+
 document.getElementById('btn-copy').addEventListener('click', async () => {
   if (!current) return;
-  await window.rustpin.copy(current);
+  if (current.png) await window.rustpin.copyPng(current);
+  else await window.rustpin.copy(current);
   sizeLabel.textContent = '已复制到剪贴板';
 });
 
 document.getElementById('btn-save').addEventListener('click', async () => {
   if (!current) return;
-  const saved = await window.rustpin.save(current);
+  const saved = current.png
+    ? await window.rustpin.savePng(current)
+    : await window.rustpin.save(current);
   if (saved) sizeLabel.textContent = `已保存：${saved}`;
 });
 

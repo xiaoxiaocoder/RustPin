@@ -15,6 +15,7 @@ on:
       - "crates/rustpin-core/**"
       - "crates/rustpin-capture/**"
       - "crates/rustpin-napi/**"
+      - "crates/rustpin-app/**"
       - "examples/electron/**"
       - "scripts/package-native.mjs"
       - "Cargo.toml"
@@ -93,6 +94,28 @@ jobs:
             artifacts/rustpin.${{ matrix.artifact }}.node.sha256
           if-no-files-found: error
           retention-days: 14
+
+  check-app-cli:
+    # rustpin-app 只能在 Windows 上编译；`--capture-overlay` 一次性截图模式（供 .node 调起
+    # 原生蒙层）就在这个 crate 里。ci.yml 不在 feat/** 上跑，这里补一道编译门禁。
+    name: check rustpin-app (capture-overlay CLI)
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: check-app-cli
+
+      - name: cargo check rustpin-app
+        run: cargo check -p rustpin-app --locked
 
   build-macos:
     # 默认不跑：当前账号拿不到 GitHub 托管的 macOS runner（job 会以 0 步直接 cancelled，
