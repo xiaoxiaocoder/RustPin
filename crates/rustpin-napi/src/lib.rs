@@ -299,6 +299,240 @@ pub fn capture_window_async(id: i64) -> AsyncTask<CaptureTask> {
     })
 }
 
+
+/* ------------------------------------------------ 调起原生框选蒙层（Windows） */
+
+/// `captureNativeOverlay` 的参数。
+#[napi(object)]
+#[derive(Clone)]
+pub struct NativeOverlayOptions {
+    /// `rustpin.exe` 的绝对路径；不传则依次尝试 `RUSTPIN_APP_PATH`、`PATH`。
+    pub app_path: Option<String>,
+    /// PNG 落盘路径；不传时写系统临时目录，结果里会返回实际路径。
+    pub output: Option<String>,
+    /// 是否额外把结果写入剪贴板（默认 `false`，由 JS 侧自己写剪贴板更可控）。
+    pub copy: Option<bool>,
+    /// 是否启用窗口吸附（默认 `true`）。
+    pub snap_windows: Option<bool>,
+    /// 等待用户框选的最长毫秒数，默认 10 分钟。
+    pub timeout_ms: Option<u32>,
+}
+
+/// `captureNativeOverlay` 的结果。
+#[napi(object)]
+pub struct NativeOverlayResult {
+    /// 子进程退出码：0 成功、2 取消、3 失败、5 只取了颜色。
+    pub exit_code: i32,
+    pub cancelled: bool,
+    /// PNG 的绝对路径；取消或失败时为 `null`。
+    pub path: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    /// 只取颜色时返回的 `#rrggbb`。
+    pub color: Option<String>,
+    /// 实际使用的 `rustpin.exe` 路径，方便排查。
+    pub app_path: String,
+}
+
+#[cfg(target_os = "windows")]
+fn png_size(path: &std::path::Path) -> Option<(u32, u32)> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut head = [0u8; 24];
+    file.read_exact(&mut head).ok()?;
+    if &head[..8] != b"\x89PNG\r\n\x1a\n" {
+        return None;
+    }
+    let width = u32::from_be_bytes([head[16], head[17], head[18], head[19]]);
+    let height = u32::from_be_bytes([head[20], head[21], head[22], head[23]]);
+    Some((width, height))
+}
+
+#[cfg(target_os = "windows")]
+fn resolve_app_path(explicit: Option<String>) -> Option<std::path::PathBuf> {
+    use std::path::{Path, PathBuf};
+    if let Some(path) = explicit {
+        if !path.trim().is_empty() {
+            return Some(PathBuf::from(path));
+        }
+    }
+    if let Ok(path) = std::env::var("RUSTPIN_APP_PATH") {
+        if !path.trim().is_empty() {
+            return Some(PathBuf::from(path));
+        }
+    }
+    if let Ok(paths) = std::env::var("PATH") {
+        for dir in paths.split(';') {
+            if dir.trim().is_empty() {
+                continue;
+            }
+            let candidate = Path::new(dir).join("rustpin.exe");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn run_native_overlay(options: &NativeOverlayOptions) -> Result<NativeOverlayResult> {
+    use std::os::windows::process::CommandExt;
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+
+    /// `CREATE_NO_WINDOW`：不要给 Electron 弹一个黑色控制台。
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let app = resolve_app_path(options.app_path.clone()).ok_or_else(|| {
+        Error::from_reason(
+            "找不到 rustpin.exe：请传 appPath、设置环境变量 RUSTPIN_APP_PATH，或把它放进 PATH",
+        )
+    })?;
+
+    let output = match options.output.clone() {
+        Some(path) if !path.trim().is_empty() => PathBuf::from(path),
+        _ => {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            std::env::temp_dir().join(format!(
+                "rustpin-overlay-{}-{stamp}.png",
+                std::process::id()
+            ))
+        }
+    };
+    let _ = std::fs::remove_file(&output);
+    let _ = std::fs::remove_file(output.with_extension("txt"));
+
+    let mut command = std::process::Command::new(&app);
+    command
+        .arg("--capture-overlay")
+        .arg("--output")
+        .arg(&output)
+        .creation_flags(CREATE_NO_WINDOW);
+    if options.copy.unwrap_or(false) {
+        command.arg("--copy");
+    }
+    if !options.snap_windows.unwrap_or(true) {
+        command.arg("--no-snap");
+    }
+
+    let mut child = command.spawn().map_err(|err| {
+        Error::from_reason(format!("启动 {} 失败：{err}", app.display()))
+    })?;
+
+    let timeout = Duration::from_millis(
+        options
+            .timeout_ms
+            .map(u64::from)
+            .filter(|ms| *ms > 0)
+            .unwrap_or(10 * 60 * 1000),
+    );
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = std::fs::remove_file(&output);
+                    return Err(Error::from_reason(format!(
+                        "原生框选超过 {} ms 未结束，已终止",
+                        timeout.as_millis()
+                    )));
+                }
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            Err(err) => {
+                return Err(Error::from_reason(format!("等待子进程失败：{err}")));
+            }
+        }
+    };
+
+    let exit_code = status.code().unwrap_or(-1);
+    let app_path = app.to_string_lossy().into_owned();
+    let mut result = NativeOverlayResult {
+        exit_code,
+        cancelled: false,
+        path: None,
+        width: 0,
+        height: 0,
+        color: None,
+        app_path,
+    };
+
+    match exit_code {
+        0 => {
+            let (width, height) = png_size(&output).ok_or_else(|| {
+                Error::from_reason(format!(
+                    "rustpin.exe 返回成功，但 {} 不是有效的 PNG",
+                    output.display()
+                ))
+            })?;
+            result.path = Some(output.to_string_lossy().into_owned());
+            result.width = width;
+            result.height = height;
+            Ok(result)
+        }
+        2 => {
+            result.cancelled = true;
+            let _ = std::fs::remove_file(&output);
+            Ok(result)
+        }
+        5 => {
+            let side = output.with_extension("txt");
+            result.color = std::fs::read_to_string(&side).ok();
+            let _ = std::fs::remove_file(&side);
+            Ok(result)
+        }
+        other => Err(Error::from_reason(format!(
+            "rustpin.exe --capture-overlay 退出码 {other}，详见应用日志"
+        ))),
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn run_native_overlay(_options: &NativeOverlayOptions) -> Result<NativeOverlayResult> {
+    Err(Error::from_reason(
+        "captureNativeOverlay 只在 Windows 上可用：其他平台请直接用 captureDisplay/captureRegion + 自绘蒙层",
+    ))
+}
+
+/// 调起 RustPin 的**原生**框选蒙层（Windows），选好并标注后返回 PNG 路径。
+///
+/// 这是「宿主要和 RustPin 桌面版完全一致的截图体验」时的入口：
+/// 蒙层由 `rustpin.exe` 的 Win32 窗口绘制，结果是合成好标注的 PNG。
+#[napi]
+pub fn capture_native_overlay(options: NativeOverlayOptions) -> Result<NativeOverlayResult> {
+    run_native_overlay(&options)
+}
+
+/// `captureNativeOverlay` 的异步版：子进程等待在 libuv 线程池里，不阻塞 Electron 主进程。
+pub struct NativeOverlayTask {
+    options: NativeOverlayOptions,
+}
+
+impl Task for NativeOverlayTask {
+    type Output = NativeOverlayResult;
+    type JsValue = NativeOverlayResult;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        run_native_overlay(&self.options)
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+#[napi(ts_return_type = "Promise<NativeOverlayResult>")]
+pub fn capture_native_overlay_async(options: NativeOverlayOptions) -> AsyncTask<NativeOverlayTask> {
+    AsyncTask::new(NativeOverlayTask { options })
+}
+
 // 本 crate 不做 Rust 单测：napi 符号由 Node 运行时提供，单测二进制无法链接。
 // `frame_to_image` / `image_to_frame` 的往返正确性由以下两处在真实运行时验证：
 //   - examples/electron/test/smoke.js（含 BGRA 通道顺序断言）

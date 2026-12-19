@@ -75,3 +75,39 @@ export declare function captureRegionAsync(
   height: number,
 ): Promise<ImageData>;
 export declare function captureWindowAsync(id: number): Promise<ImageData>;
+
+/** `captureNativeOverlay` 的参数。 */
+export interface NativeOverlayOptions {
+  /** `rustpin.exe` 的绝对路径；不传则依次尝试 `RUSTPIN_APP_PATH`、`PATH`。 */
+  appPath?: string;
+  /** PNG 落盘路径；不传时写系统临时目录，结果里返回实际路径。 */
+  output?: string;
+  /** 是否额外把结果写入剪贴板，默认 `false`。 */
+  copy?: boolean;
+  /** 是否启用窗口吸附，默认 `true`。 */
+  snapWindows?: boolean;
+  /** 等待框选结束的最长毫秒数，默认 10 分钟。 */
+  timeoutMs?: number;
+}
+
+export interface NativeOverlayResult {
+  /** 0 成功、2 取消、3 失败、5 只取了颜色。 */
+  exitCode: number;
+  cancelled: boolean;
+  /** PNG 绝对路径；取消或失败时为 `null`。 */
+  path: string | null;
+  width: number;
+  height: number;
+  color: string | null;
+  /** 实际使用的 `rustpin.exe` 路径。 */
+  appPath: string;
+}
+
+/**
+ * 调起 RustPin 桌面版的原生框选蒙层（仅 Windows），返回合成好标注的 PNG 路径。
+ * 其它平台会抛错，宿主应退回 `captureRegion` + 自绘蒙层。
+ */
+export declare function captureNativeOverlay(options: NativeOverlayOptions): NativeOverlayResult;
+export declare function captureNativeOverlayAsync(
+  options: NativeOverlayOptions,
+): Promise<NativeOverlayResult>;

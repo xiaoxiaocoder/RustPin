@@ -55,3 +55,20 @@ xvfb-run --auto-servernum --server-args="-screen 0 1280x800x24" node test/smoke.
 ```bash
 RUSTPIN_NATIVE_PATH=/path/to/rustpin.linux-loong64-legacy-gnu.node npm test
 ```
+
+
+## 两种框选方式
+
+| 入口 | 实现 | 平台 | 特点 |
+| --- | --- | --- | --- |
+| `rustpin.selectRegion()` | `renderer/overlay.html` 自绘 HTML 蒙层 | 全平台 | 零依赖，遮罩/手柄/放大镜/标注/快捷键都在示例里 |
+| `rustpin.captureNativeOverlay()` | 调起 `rustpin.exe --capture-overlay` | 仅 Windows | 与桌面版像素级一致：窗口吸附、取色、长截图入口等 |
+
+原生蒙层需要能找 `rustpin.exe`：同目录、`PATH`，或设置 `RUSTPIN_APP_PATH`。
+命令行等价写法：
+
+```bat
+rustpin.exe --capture-overlay --output C:\Temp\shot.png
+```
+
+退出码：`0` 成功、`2` 取消、`3` 失败、`5` 只取色。详见 `docs/electron-addon.md`。

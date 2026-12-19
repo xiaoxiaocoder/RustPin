@@ -87,6 +87,8 @@ const bitmap = nativeImage.createFromBitmap(Buffer.from(image.data), {
 | `hasScreenCapturePermission()` | `boolean` | 仅 macOS 有实际判断，其他平台恒 `true` |
 | `requestScreenCapturePermission()` | `boolean` | macOS 弹系统授权框 |
 | `captureDisplayAsync / captureAllAsync / captureRegionAsync / captureWindowAsync` | `Promise<ImageData>` | 线程池执行，主进程不卡 |
+| `captureNativeOverlay(options)` | `NativeOverlayResult` | **Windows**：调起 RustPin 桌面版的原生框选蒙层，返回合成好标注的 PNG 路径 |
+| `captureNativeOverlayAsync(options)` | `Promise<NativeOverlayResult>` | 同上，子进程等待在 libuv 线程池 |
 
 ### 坐标与缩放
 
@@ -113,6 +115,70 @@ for (let i = 0; i < rgba.length; i += 4) {
 }
 ctx.putImageData(new ImageData(rgba, image.width, image.height), 0, 0);
 ```
+
+
+### 原生蒙层：和桌面版完全一致的框选体验（Windows）
+
+`.node` 里的 `captureDisplay / captureRegion` 只解决"把像素取回来"，蒙层和标注要宿主自己画。
+如果你希望用户看到的框选层**就是 RustPin 桌面版那一套**（窗口吸附、8 向手柄、放大镜取色、
+矩形/椭圆/箭头/画笔/文字/马赛克、快捷键面板、撤销），可以直接调起 `rustpin.exe` 的原生蒙层：
+
+```js
+const rustpin = require('./artifacts/rustpin.win32-x64-msvc.node');
+
+const result = await rustpin.captureNativeOverlayAsync({
+  // 不传则依次尝试 RUSTPIN_APP_PATH、PATH
+  appPath: 'C:/Program Files/RustPin/rustpin.exe',
+  output: 'C:/Temp/shot.png',   // 不传则写系统临时目录
+  copy: false,                  // true 会额外写剪贴板
+  snapWindows: true,            // 窗口吸附
+  timeoutMs: 10 * 60 * 1000,
+});
+
+if (result.cancelled) return;              // 用户按 Esc
+if (result.color) return result.color;     // 只取了颜色：'#rrggbb'
+console.log(result.path, result.width, result.height);
+```
+
+`rustpin.exe` 本身走的是**一次性截图模式**，可以直接命令行验证：
+
+```bat
+rustpin.exe --capture-overlay --output C:\Temp\shot.png [--copy] [--no-snap]
+```
+
+| 退出码 | 含义 | `NativeOverlayResult` |
+| --- | --- | --- |
+| `0` | 已写出 PNG | `path` / `width` / `height` 有值 |
+| `2` | 用户取消 | `cancelled: true` |
+| `3` | 采集或写盘失败 | 抛错，附退出码 |
+| `5` | 只取了颜色（蒙层里确认取色） | `color` 有值，旁边 `<output>.txt` 存色值 |
+
+几个要点：
+
+- 一次性模式**不抢单实例锁**，桌面版常驻托盘时也能调起；但它不建托盘、不注册全局热键、
+  不改写用户配置（只读取标注样式与上次选区作为初始偏好）。
+- 子进程用 `CREATE_NO_WINDOW` 启动，不会弹黑色控制台。
+- Windows 允许"由前台进程启动的子进程"抢前台，所以从 Electron 调起后蒙层能直接拿到键鼠；
+  如果宿主在调起前把自己的窗口隐藏（示例里默认这样做），记得留 ~100 ms 让隐藏落到屏幕上，
+  否则桌面快照里会留下宿主窗口。
+- 分发时把 `rustpin.exe` 一起带上，Electron 侧用 `extraResources` 放到 `resources/`：
+
+```json
+{
+  "build": {
+    "extraResources": [
+      { "from": "vendor/rustpin/rustpin.exe", "to": "rustpin/rustpin.exe" }
+    ]
+  }
+}
+```
+
+```js
+const appPath = path.join(process.resourcesPath, 'rustpin', 'rustpin.exe');
+```
+
+- 其它平台调用会直接抛错（提示只在 Windows 可用），宿主应退回 `captureRegion` + 自绘蒙层。
+  macOS / 信创上的等价体验用仓库自带的 HTML 蒙层（`renderer/overlay.html`）。
 
 ## 四、平台差异与坑
 
