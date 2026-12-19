@@ -24,20 +24,26 @@ export CARGO_HOME RUSTUP_HOME
 #    gcc/binutils 若镜像自带就够用（本 crate 没有 C 依赖，cc 只当链接器驱动）。
 if [ ! -x "$(command -v cc || echo /nonexistent)" ]; then
   echo "== 安装 gcc/binutils =="
-  if command -v apt-get >/dev/null 2>&1; then
-    apt-get update || true
-    # QEMU 用户态模拟下 dpkg 的 pty 进度上报会卡进
-    # "select() returned error: Invalid argument" 死循环（一次能刷出 190MB 日志），
-    # Dpkg::Use-Pty=0 关掉 pty 即可；外面再套 timeout，防止把 job 预算耗在刷屏上。
-    timeout 1800 env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      -o Dpkg::Use-Pty=0 \
-      -o "Dpkg::Options::=--force-confdef" \
-      -o "Dpkg::Options::=--force-confold" \
-      gcc binutils libc6-dev || {
-        echo "::error::无法安装 gcc/binutils（旧世界镜像源不可用，或 QEMU + dpkg 冲突），详见日志"
-        exit 1
-      }
+  # QEMU 用户态模拟下 dpkg 的安装阶段会卡进
+  # "select() returned error: Invalid argument" 死循环（一次刷出上百 MB 日志、几个小时不结束），
+  # Use-Pty=0 也压不住。所以这里不跑 dpkg 的 configure/maintainer scripts，
+  # 而是把 .deb 下载下来直接解包到 /：链接只需要 cc1、ld、crt 对象和头文件，不需要 postinst。
+  LEGACY_PKGS="gcc gcc-8 cpp-8 binutils binutils-loongarch64-linux-gnu libc6-dev libc-dev-bin linux-libc-dev libgcc-8-dev libgcc1 libstdc++6 libisl19 libmpfr6 libmpc3"
+  rm -rf /tmp/legacy-debs
+  mkdir -p /tmp/legacy-debs
+  cd /tmp/legacy-debs
+  for pkg in $LEGACY_PKGS; do
+    apt-get download "$pkg" || echo "warn: 下载 $pkg 失败，若缺链接器再回退安装"
+  done
+  if ! ls ./*.deb >/dev/null 2>&1; then
+    echo "::error::旧世界镜像源没有下载到任何 .deb（源可能已不可用）"
+    exit 1
   fi
+  for deb in ./*.deb; do
+    echo "-- 解包 $deb"
+    dpkg-deb -x "$deb" / || { echo "::error::解包 $deb 失败"; exit 1; }
+  done
+  cd /
 fi
 
 # 缺 cc 时 Rust 链接一定失败，早失败早排查。
@@ -45,6 +51,7 @@ if ! command -v cc >/dev/null 2>&1; then
   echo "::error::容器里仍然没有 cc，无法链接 loongarch64 产物"
   exit 1
 fi
+echo "cc: $(command -v cc) · ld: $(command -v ld || echo 缺失)"
 
 # 2) 龙芯 Rust（旧世界 / ABI 1.0）。绝对不要用 https://sh.rustup.rs。
 if [ ! -x "$CARGO_HOME/bin/cargo" ]; then
