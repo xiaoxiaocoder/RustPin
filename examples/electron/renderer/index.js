@@ -53,8 +53,17 @@ document.getElementById('btn-region').addEventListener('click', async () => {
 });
 
 document.getElementById('btn-native').addEventListener('click', async () => {
+  console.log('[renderer] btn-native clicked');
   try {
     const payload = await window.rustpin.captureNativeOverlay({});
+    console.log('[renderer] got payload:', JSON.stringify({
+      cancelled: payload.cancelled,
+      color: payload.color,
+      hasDataUrl: !!payload.dataUrl,
+      dataUrlLen: payload.dataUrl ? payload.dataUrl.length : 0,
+      width: payload.width,
+      height: payload.height,
+    }));
     if (payload.cancelled) {
       sizeLabel.textContent = '已取消';
       return;
@@ -63,9 +72,11 @@ document.getElementById('btn-native').addEventListener('click', async () => {
       sizeLabel.textContent = `取色：${payload.color}`;
       return;
     }
+    console.log('[renderer] calling show()');
     show(payload);
+    console.log('[renderer] show() done, preview src length:', preview.src.length);
   } catch (err) {
-    // 非 Windows 或找不到 rustpin.exe 时走这里，属于预期降级路径。
+    console.error('[renderer] captureNativeOverlay error:', err);
     sizeLabel.textContent = `原生蒙层不可用：${err.message}`;
   }
 });

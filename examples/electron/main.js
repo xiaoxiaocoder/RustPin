@@ -6,6 +6,26 @@ const { app, BrowserWindow, clipboard, ipcMain, nativeImage, dialog } = require(
 
 const { loadNative } = require('./native');
 
+// 让 .node 模块能找到 artifacts/rustpin.exe：先显式传进来，找不到时设环境变量兜底。
+(function autoLocateRustpinApp() {
+  const candidates = [
+    path.join(__dirname, '..', '..', 'artifacts', 'rustpin.exe'),
+    path.join(__dirname, '..', 'artifacts', 'rustpin.exe'),
+  ];
+  for (const p of candidates) {
+    try {
+      if (fs.statSync(p).isFile()) {
+        // 不覆盖用户自己设的。
+        if (!process.env.RUSTPIN_APP_PATH) process.env.RUSTPIN_APP_PATH = p;
+        return p;
+      }
+    } catch {
+      // 不存在就试下一个
+    }
+  }
+  return null;
+})();
+
 let native = null;
 let mainWindow = null;
 let overlayWindows = [];
@@ -178,6 +198,7 @@ ipcMain.handle('rustpin:capture-native-overlay', async (_event, options = {}) =>
   }
 
   try {
+    console.log('[capture-native-overlay] invoking with appPath=', options.appPath || '(auto)');
     const result = await api.captureNativeOverlayAsync({
       appPath: options.appPath,
       output: options.output,
@@ -185,6 +206,7 @@ ipcMain.handle('rustpin:capture-native-overlay', async (_event, options = {}) =>
       snapWindows: options.snapWindows !== false,
       timeoutMs: options.timeoutMs,
     });
+    console.log('[capture-native-overlay] N-API returned:', JSON.stringify(result));
     if (result.cancelled) return { cancelled: true };
     if (result.color) return { cancelled: false, color: result.color };
     if (!result.path) throw new Error(`原生蒙层没有返回 PNG（退出码 ${result.exitCode}）`);
@@ -194,11 +216,11 @@ ipcMain.handle('rustpin:capture-native-overlay', async (_event, options = {}) =>
     if (!options.output) {
       try {
         fs.unlinkSync(result.path);
-      } catch {
-        /* 临时文件删不掉不影响结果 */
+      } catch (e) {
+        console.warn('[capture-native-overlay] unlinkSync failed:', result.path, e.message);
       }
     }
-    return {
+    const payload = {
       cancelled: false,
       dataUrl,
       width: result.width,
@@ -210,6 +232,16 @@ ipcMain.handle('rustpin:capture-native-overlay', async (_event, options = {}) =>
       nativeOverlay: true,
       appPath: result.appPath,
     };
+    console.log('[capture-native-overlay] returning payload:', JSON.stringify({
+      cancelled: payload.cancelled,
+      width: payload.width,
+      height: payload.height,
+      dataUrlPrefix: dataUrl.slice(0, 40) + '...',
+    }));
+    return payload;
+  } catch (err) {
+    console.error('[capture-native-overlay] caught error:', err.message, err.stack);
+    throw err;
   } finally {
     if (hideMain && mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.show();
