@@ -32,6 +32,19 @@ impl CapturedFrame {
         self.bounds.height
     }
 
+    /// 行字节数（= width * 4），即 `CapturedFrame` 的紧密排布步长。
+    pub fn stride(&self) -> usize {
+        self.bounds.width as usize * 4
+    }
+
+    /// 分配一帧全零的同尺寸缓冲，供多屏合成等场景复用。
+    pub fn zeroed(bounds: PhysicalRect) -> Result<Self, CoreError> {
+        let len = (bounds.width as usize)
+            .saturating_mul(bounds.height as usize)
+            .saturating_mul(4);
+        Self::new(bounds, vec![0u8; len])
+    }
+
     pub fn row_bytes(&self, local_y: u32) -> Option<&[u8]> {
         if local_y >= self.bounds.height {
             return None;
@@ -78,6 +91,59 @@ impl CapturedFrame {
             bounds: clipped,
             bgra: out,
         })
+    }
+
+    /// 把 `src` 按全局坐标叠加到当前帧，用于多屏逐屏采集后的合成。
+    ///
+    /// 返回是否有像素被写入。
+    pub fn blit(&mut self, src: &CapturedFrame) -> bool {
+        let Some(overlap) = self.bounds.intersect(&src.bounds) else {
+            return false;
+        };
+        let dst_stride = self.stride();
+        let src_stride = src.stride();
+        let copy_len = overlap.width as usize * 4;
+        for row in 0..overlap.height as usize {
+            let dy = (overlap.y - self.bounds.y) as usize + row;
+            let sy = (overlap.y - src.bounds.y) as usize + row;
+            let dx = (overlap.x - self.bounds.x) as usize * 4;
+            let sx = (overlap.x - src.bounds.x) as usize * 4;
+            let dst = dy * dst_stride + dx;
+            let start = sy * src_stride + sx;
+            self.bgra[dst..dst + copy_len].copy_from_slice(&src.bgra[start..start + copy_len]);
+        }
+        true
+    }
+
+    /// 转为 RGBA8888（alpha 统一置 255，屏幕截图本身就是不透明内容）。
+    pub fn to_rgba8(&self) -> Vec<u8> {
+        let mut rgba = Vec::with_capacity(self.bgra.len());
+        self.write_rgba8_into(&mut rgba);
+        rgba
+    }
+
+    /// 把 BGRA 转换为 RGBA 覆盖写入 `out`，复用调用方缓冲区。
+    pub fn write_rgba8_into(&self, out: &mut Vec<u8>) {
+        out.clear();
+        out.reserve(self.bgra.len());
+        // 这里刻意使用 `chunks_exact` 而非 `as_chunks`：后者要求 Rust 1.88，
+        // 而 Electron/Win7 用的 `.node` 需要用 1.77.2 工具链构建。
+        for pixel in self.bgra.chunks_exact(4) {
+            out.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
+        }
+    }
+
+    /// 编码为 PNG 并写入复用缓冲区，避免每帧重新分配。
+    pub fn encode_png_into(&self, out: &mut Vec<u8>) -> Result<(), CoreError> {
+        let mut rgba = Vec::new();
+        self.write_rgba8_into(&mut rgba);
+        out.clear();
+        let mut encoder = png::Encoder::new(&mut *out, self.width(), self.height());
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header()?;
+        writer.write_image_data(&rgba)?;
+        Ok(())
     }
 
     pub fn encode_png(&self) -> Result<Vec<u8>, CoreError> {
