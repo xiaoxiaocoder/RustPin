@@ -8,6 +8,12 @@ pub enum CaptureError {
     #[error("invalid capture region")]
     InvalidRegion,
 
+    #[error("display index out of range")]
+    NoSuchDisplay,
+
+    #[error("window not found or not capturable")]
+    WindowNotFound,
+
     #[error("xcap capture error: {0}")]
     Xcap(String),
 

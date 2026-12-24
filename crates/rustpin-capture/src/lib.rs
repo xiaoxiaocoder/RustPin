@@ -5,12 +5,18 @@
 //! - 通过 [`capture_region`] 按物理像素矩形抓取局部区域（供长截图等调用）；
 //! - 通过 [`RecordingCapturer`] 缓存与选区相交的显示器列表，供录屏后台线程持续抓帧。
 
+pub mod backends;
+pub mod desktop;
 pub mod error;
 
 use rustpin_core::{virtual_bounds, CapturedFrame, MonitorInfo, PhysicalRect};
 use tracing::{debug, warn};
 use xcap::Monitor;
 
+pub use backends::BackendCapabilities;
+pub use desktop::{
+    capabilities, capture_all, capture_display, capture_window, enumerate_displays,
+};
 pub use error::CaptureError;
 
 struct CachedMonitor {
@@ -214,7 +220,7 @@ fn intersect_rect(a: PhysicalRect, b: PhysicalRect) -> Option<PhysicalRect> {
 }
 
 /// 批量将 RGBA 字节流转换为 BGRA 并写入目标缓冲区（要求等长）。
-fn copy_rgba_to_bgra(src: &[u8], dst: &mut [u8]) {
+pub(crate) fn copy_rgba_to_bgra(src: &[u8], dst: &mut [u8]) {
     for (s, d) in src
         .as_chunks::<4>()
         .0
