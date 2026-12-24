@@ -30,6 +30,7 @@ mod toast;
 mod translate_ui;
 mod update_schedule;
 mod updater;
+mod win_long;
 
 use std::cell::RefCell;
 use std::time::{Duration, Instant};

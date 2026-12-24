@@ -29,12 +29,14 @@ mod win_edges {
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, RegisterClassW,
-        SetWindowLongPtrW, ShowWindow, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HWND_TOPMOST,
-        SW_SHOWNOACTIVATE, WM_ERASEBKGND, WM_PAINT, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-        WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, ShowWindow, CS_HREDRAW,
+        CS_VREDRAW, GWLP_USERDATA, HWND_TOPMOST, SW_SHOWNOACTIVATE, WM_ERASEBKGND, WM_PAINT,
+        WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
     use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOCOPYBITS};
+
+    // 32 位目标没有 `*WindowLongPtrW`，统一走兼容封装（见 `crate::win_long`）。
+    use crate::win_long::{get_window_long_ptr, set_window_long_ptr};
 
     const CLASS_NAME: PCWSTR = w!("RustPin.HollowEdgeWin32");
 
@@ -54,7 +56,7 @@ mod win_edges {
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
                 let hdc = BeginPaint(hwnd, &mut ps);
-                let color = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as u32;
+                let color = get_window_long_ptr(hwnd, GWLP_USERDATA) as u32;
                 let _ = SetBkColor(hdc, COLORREF(color));
                 let _ = ExtTextOutW(hdc, 0, 0, ETO_OPAQUE, Some(&ps.rcPaint), None, 0, None);
                 let _ = EndPaint(hwnd, &ps);
@@ -118,7 +120,7 @@ mod win_edges {
                         }
                         return None;
                     };
-                    let _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw_color);
+                    let _ = set_window_long_ptr(hwnd, GWLP_USERDATA, raw_color);
                     let _ = DwmSetWindowAttribute(
                         hwnd,
                         DWMWA_TRANSITIONS_FORCEDISABLED,
@@ -164,7 +166,7 @@ mod win_edges {
             let raw_color = to_colorref(color) as isize;
             unsafe {
                 for &hwnd in &self.0 {
-                    let _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw_color);
+                    let _ = set_window_long_ptr(hwnd, GWLP_USERDATA, raw_color);
                     let _ = InvalidateRect(hwnd, None, false);
                     let _ = UpdateWindow(hwnd);
                 }

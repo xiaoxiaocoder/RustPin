@@ -19,6 +19,38 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SM_CYSMICON, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_NULL, WM_USER,
 };
 
+/// `NOTIFYICONDATAW` 三个文本字段的容量（单位：UTF-16 code unit）。
+///
+/// 直接写 `nid.szTip.len()` 会构造指向打包字段的引用，在 i686 上是硬错误（E0793），
+/// 因此按 Win32 头文件里的固定长度写成常量。
+const SZ_TIP_UNITS: usize = 128;
+const SZ_INFO_TITLE_UNITS: usize = 64;
+const SZ_INFO_UNITS: usize = 256;
+
+/// 往 `NOTIFYICONDATAW` 的打包字段里写 UTF-16 文本。
+///
+/// `szTip` / `szInfoTitle` / `szInfo` 位于 `#[repr(packed)]` 结构体内，`nid.szTip.iter_mut()`
+/// 这类写法会创建未对齐引用（UB，且 i686 目标直接编译失败）。这里用 `offset_of!` 定位字段，
+/// 再用 `write_unaligned` 逐单元写入；结构体已由 `Default` 填 0，尾部天然是 NUL。
+///
+/// # Safety
+/// `base` 必须指向一个有效、已初始化且容量不小于 `cap_units` 的 `NOTIFYICONDATAW`。
+unsafe fn write_utf16_field(
+    base: *mut NOTIFYICONDATAW,
+    offset: usize,
+    cap_units: usize,
+    text: &str,
+) {
+    let dst = base.cast::<u8>().add(offset).cast::<u16>();
+    for (i, unit) in text
+        .encode_utf16()
+        .take(cap_units.saturating_sub(1))
+        .enumerate()
+    {
+        dst.add(i).write_unaligned(unit);
+    }
+}
+
 use crate::error::PlatformError;
 use crate::traits::{TrayHandle, TrayMenuState, WindowHandle};
 
@@ -59,8 +91,14 @@ impl TrayHandle for TrayIcon {
             ..Default::default()
         };
 
-        for (dst, src) in nid.szTip.iter_mut().zip(tooltip.encode_utf16()) {
-            *dst = src;
+        // 打包字段不能取引用，统一走裸指针写入（见 `write_utf16_field` 的说明）。
+        unsafe {
+            write_utf16_field(
+                &mut nid,
+                std::mem::offset_of!(NOTIFYICONDATAW, szTip),
+                SZ_TIP_UNITS,
+                tooltip,
+            );
         }
 
         let ok = unsafe { Shell_NotifyIconW(NIM_ADD, &nid).as_bool() };
@@ -82,8 +120,13 @@ impl TrayHandle for TrayIcon {
             uFlags: NIF_TIP,
             ..Default::default()
         };
-        for (dst, src) in nid.szTip.iter_mut().zip(tooltip.encode_utf16()) {
-            *dst = src;
+        unsafe {
+            write_utf16_field(
+                &mut nid,
+                std::mem::offset_of!(NOTIFYICONDATAW, szTip),
+                SZ_TIP_UNITS,
+                tooltip,
+            );
         }
         unsafe {
             let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
@@ -100,19 +143,20 @@ impl TrayHandle for TrayIcon {
             hBalloonIcon: self.icon,
             ..Default::default()
         };
-        let title_limit = nid.szInfoTitle.len() - 1;
-        let message_limit = nid.szInfo.len() - 1;
-        for (dst, src) in nid.szInfoTitle[..title_limit]
-            .iter_mut()
-            .zip(title.encode_utf16())
-        {
-            *dst = src;
-        }
-        for (dst, src) in nid.szInfo[..message_limit]
-            .iter_mut()
-            .zip(message.encode_utf16())
-        {
-            *dst = src;
+        // 标题与正文同样落在打包字段里，走裸指针写入。
+        unsafe {
+            write_utf16_field(
+                &mut nid,
+                std::mem::offset_of!(NOTIFYICONDATAW, szInfoTitle),
+                SZ_INFO_TITLE_UNITS,
+                title,
+            );
+            write_utf16_field(
+                &mut nid,
+                std::mem::offset_of!(NOTIFYICONDATAW, szInfo),
+                SZ_INFO_UNITS,
+                message,
+            );
         }
         unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid).as_bool() }
     }
