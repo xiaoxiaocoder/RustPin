@@ -1,0 +1,31 @@
+{
+  "name": "rustpin-electron-example",
+  "version": "0.4.1",
+  "private": true,
+  "description": "RustPin 截图原生模块的 Electron 22 接入示例与自动化测试",
+  "main": "main.js",
+  "scripts": {
+    "build:native": "node scripts/build-native.mjs",
+    "build:native:ia32": "node scripts/build-native.mjs --arch ia32",
+    "build:native:x64": "node scripts/build-native.mjs --arch x64",
+    "build:all:ia32": "node scripts/build-native.mjs --arch ia32 --app",
+    "build:all:x64": "node scripts/build-native.mjs --arch x64 --app",
+    "switch:electron:ia32": "npm install -D electron@22.3.27 --arch=ia32 --force && node scripts/build-native.mjs --arch ia32 --app",
+    "switch:electron:x64": "npm install -D electron@22.3.27 --arch=x64 --force && node scripts/build-native.mjs --arch x64 --app",
+    "start": "npm run build:native && electron .",
+    "start:ia32": "chcp 65001 && npm run build:all:ia32 && electron .",
+    "start:x64": "npm run build:all:x64 && electron .",
+    "test": "npm run build:native && xvfb-run --auto-servernum node test/smoke.js",
+    "test:electron": "npm run build:native && xvfb-run --auto-servernum electron test/electron-main.js",
+    "test:electron:win": "npm run build:native && electron test/electron-main.js",
+    "test:contract": "node test/suite-native.js",
+    "test:e2e": "electron test/e2e-entry.js",
+    "test:auto": "node test/run-all.js",
+    "test:auto:build": "node test/run-all.js --build",
+    "test:native-overlay": "node test/native-overlay-check.js"
+  },
+  "devDependencies": {
+    "@electron/remote": "^2.1.2",
+    "electron": "^22.3.27"
+  }
+}

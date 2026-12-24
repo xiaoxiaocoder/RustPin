@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>RustPin · Electron 示例</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0f1115;
+        --panel: #171a21;
+        --line: #262b36;
+        --text: #e6e9ef;
+        --muted: #8b93a3;
+        --accent: #2f7cf6;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font: 13px/1.6 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+        background: var(--bg);
+        color: var(--text);
+      }
+      header {
+        padding: 18px 22px;
+        border-bottom: 1px solid var(--line);
+        display: flex;
+        align-items: baseline;
+        gap: 12px;
+      }
+      header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+      header span { color: var(--muted); font-size: 12px; }
+      main { display: grid; grid-template-columns: 1fr 300px; height: calc(100vh - 65px); }
+      .stage {
+        padding: 18px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        overflow: auto;
+      }
+      .stage img {
+        max-width: 100%;
+        max-height: 100%;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        background: #000;
+      }
+      .empty { color: var(--muted); }
+      aside {
+        border-left: 1px solid var(--line);
+        padding: 18px;
+        overflow: auto;
+      }
+      aside h2 { font-size: 12px; text-transform: uppercase; color: var(--muted); margin: 0 0 10px; letter-spacing: .08em; }
+      button {
+        width: 100%;
+        padding: 9px 12px;
+        margin-bottom: 8px;
+        border-radius: 6px;
+        border: 1px solid var(--line);
+        background: var(--panel);
+        color: var(--text);
+        cursor: pointer;
+        font-size: 13px;
+        text-align: left;
+      }
+      button:hover { border-color: var(--accent); }
+      button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+      pre {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 10px;
+        font-size: 11px;
+        overflow: auto;
+        max-height: 220px;
+        white-space: pre-wrap;
+        word-break: break-all;
+      }
+      .meta { color: var(--muted); font-size: 11px; margin-top: 10px; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>RustPin · Electron 22 示例</h1>
+      <span id="info">加载中…</span>
+    </header>
+    <main>
+      <section class="stage">
+        <img id="preview" alt="" style="display: none" />
+        <div class="empty" id="empty">还没有截图</div>
+      </section>
+      <aside>
+        <h2>截图</h2>
+        <button class="primary" id="btn-native">框选截图（原生蒙层 · Windows）</button>
+        <button id="btn-plugin">屏幕截图（libs/screenshot 插件）</button>
+        <button id="btn-primary">主屏整屏</button>
+        <button id="btn-all">所有屏幕合成</button>
+        <h2 style="margin-top: 18px">操作</h2>
+        <button id="btn-copy">复制到剪贴板</button>
+        <button id="btn-save">保存为 PNG</button>
+        <h2 style="margin-top: 18px">显示器</h2>
+        <pre id="displays">—</pre>
+        <div class="meta" id="size"></div>
+        <div class="meta">原生蒙层需要同目录（或 PATH / <code>RUSTPIN_APP_PATH</code>）里有 <code>rustpin.exe</code>，
+          体验与桌面版一致：窗口吸附、放大镜取色、矩形/椭圆/箭头/画笔/文字/马赛克、快捷键。</div>
+        <div class="meta" id="plugin">截图插件状态：检测中…</div>
+      </aside>
+    </main>
+    <script src="./index.js"></script>
+  </body>
+</html>

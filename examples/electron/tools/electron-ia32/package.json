@@ -1,0 +1,8 @@
+{
+  "name": "rustpin-electron-ia32",
+  "private": true,
+  "description": "32 位 Electron 运行时：为了跑 libs/screenshot 的 electron-v22.3-win32-ia32/screencapture.node",
+  "devDependencies": {
+    "electron": "22.3.27"
+  }
+}
