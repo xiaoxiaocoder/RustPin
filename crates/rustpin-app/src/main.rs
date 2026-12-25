@@ -30,6 +30,8 @@ mod toast;
 mod translate_ui;
 mod update_schedule;
 mod updater;
+// `win_long` 只包装 Win32 的 `*WindowLongPtrW` 兼容层，非 Windows 目标不参与编译。
+#[cfg(windows)]
 mod win_long;
 
 use std::cell::RefCell;
