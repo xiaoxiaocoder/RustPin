@@ -21,10 +21,15 @@ scripts/build-native.mjs  cargo 构建 + 改名成 .node + sha256
 npm install              # electron 22.3.27
 npm run build:native     # 产出 ../../artifacts/<平台>-<架构>/rustpin.<platform>-<arch>.node
 npm run build:all:ia32   # 上面那份 + 同架构 rustpin.exe（--app），落到 artifacts/win32-ia32/
-npm start                # 打开示例窗口
+npm start                # 打开示例窗口（不自动构建，用现有产物）
+npm start:ia32           # 先构建 ia32 .node + rustpin.exe 再启动
+npm start:x64            # 先构建 x64 .node + rustpin.exe 再启动
 npm test                 # 纯 Node 冒烟（Linux: xvfb-run node test/smoke.js）
 npm run test:electron    # 在 Electron 里跑一遍
 ```
+
+`npm start` 只启动窗口，不会每次重新编译。产物已经在 `artifacts/<平台>-<架构>/` 里就直接用；
+改完 Rust 再手动跑 `npm run build:native`（或 `build:all:ia32` / `build:all:x64`）。
 
 产物按「平台-架构」分目录：`artifacts/win32-ia32/`、`artifacts/win32-x64/`、`artifacts/darwin-arm64/`……
 每个目录里放同架构的 `.node`，Windows 下还会放一份同架构的 `rustpin.exe`。
