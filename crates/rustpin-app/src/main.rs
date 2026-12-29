@@ -664,8 +664,39 @@ impl AppController {
     }
 }
 
+/// 把 Rust panic 写进 error.log，release 构建默认 panic 直接 abort，
+/// 没有 hook 的话 panic backtrace 完全丢失，只能看到异常退出码。
+fn install_panic_hook() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let msg = info.to_string();
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        let stamp = rustpin_platform::local_datetime_stamp();
+        let log_path = crate::config::AppConfig::app_data_dir().join("error.log");
+        let line = format!(
+            "[{stamp}] [PANIC] {msg}\n  backtrace:\n{backtrace:#?}\n"
+        );
+        if let Some(parent) = log_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+        // release 版没有控制台，stderr 用户看不到；debug 版额外写到 stderr。
+        #[cfg(debug_assertions)]
+        {
+            use std::io::Write as _;
+            let _ = writeln!(std::io::stderr(), "PANIC: {msg}\n{backtrace:#?}");
+        }
+        default(info);
+    }));
+}
+
 fn main() {
     logging::init_logging();
+    install_panic_hook();
     enable_per_monitor_v2();
 
     // 外部程序（Electron 的 .node 模块、脚本等）只需要一次框选结果时走这条路径：
