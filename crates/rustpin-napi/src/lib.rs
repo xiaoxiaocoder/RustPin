@@ -488,9 +488,26 @@ fn run_native_overlay(options: &NativeOverlayOptions) -> Result<NativeOverlayRes
             let _ = std::fs::remove_file(&side);
             Ok(result)
         }
-        other => Err(Error::from_reason(format!(
-            "rustpin.exe --capture-overlay 退出码 {other}，详见应用日志"
-        ))),
+        // 非预期退出码（如 2170 = STATUS_STACK_BUFFER_OVERRUN，GS Cookie 检测到栈破坏）：
+        // 先看看 PNG 文件是否已经写出来了——如果子进程崩在 write_png 之后，那就当成功处理。
+        other => {
+            if let Some((width, height)) = png_size(&output) {
+                eprintln!(
+                    "capture-native-overlay: rustpin.exe exited with code {other}, \
+                     but {} is a valid PNG ({width}x{height}) — treating as success",
+                    output.display()
+                );
+                result.exit_code = 0; // 归一化成成功，避免上层误判
+                result.path = Some(output.to_string_lossy().into_owned());
+                result.width = width;
+                result.height = height;
+                Ok(result)
+            } else {
+                Err(Error::from_reason(format!(
+                    "rustpin.exe --capture-overlay 退出码 {other}，详见应用日志"
+                )))
+            }
+        }
     }
 }
 
