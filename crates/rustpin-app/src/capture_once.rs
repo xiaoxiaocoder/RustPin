@@ -2,8 +2,11 @@
 //! 原生框选蒙层，选好并标注后把 PNG 写到指定路径，然后退出。
 //!
 //! ```text
-//! rustpin.exe --capture-overlay --output C:\Temp\shot.png [--copy] [--no-snap] [--hide-tools ocr,pin]
+//! rustpin.exe --capture-overlay --output C:\Temp\shot.png [--copy] [--no-snap] [--no-guide] [--hide-tools ocr,pin]
 //! ```
+//!
+//! `--no-guide` 强制隐藏蒙层里的快捷键引导，忽略用户配置；不传时沿用 `config.toml` 的
+//! `show_shortcut_guide`。
 //!
 //! 退出码：`0` 已写出 PNG；`2` 用户取消；`3` 失败；`5` 只取了颜色（没有图片）。
 //!
@@ -53,6 +56,8 @@ pub struct CaptureOnceOptions {
     pub snap_windows: bool,
     /// 需要从截图工具栏隐藏的按钮键（黑名单，键名见 [`config::TOOLBAR_SLOTS`]）。
     pub hide_tools: Vec<String>,
+    /// 蒙层快捷键引导：`None` 跟随用户配置，`Some(false)` 由 `--no-guide` 强制关闭。
+    pub show_shortcut_guide: Option<bool>,
 }
 
 impl Default for CaptureOnceOptions {
@@ -62,6 +67,7 @@ impl Default for CaptureOnceOptions {
             copy: false,
             snap_windows: true,
             hide_tools: Vec::new(),
+            show_shortcut_guide: None,
         }
     }
 }
@@ -81,6 +87,7 @@ where
             "--output" => options.output = args.next().map(PathBuf::from),
             "--copy" => options.copy = true,
             "--no-snap" => options.snap_windows = false,
+            "--no-guide" => options.show_shortcut_guide = Some(false),
             "--hide-tools" => {
                 // 同时支持 `--hide-tools ocr,pin` 与多次 `--hide-tools ocr --hide-tools pin`。
                 if let Some(raw) = args.next() {
@@ -254,7 +261,9 @@ fn start_overlay(config: &AppConfig, options: &CaptureOnceOptions) -> Result<Act
         snapshot,
         snap_windows,
         OverlayOptions {
-            show_shortcut_guide: config.show_shortcut_guide,
+            show_shortcut_guide: options
+                .show_shortcut_guide
+                .unwrap_or(config.show_shortcut_guide),
             default_window_snap: options.snap_windows && config.default_window_snap,
             quick_copy_mode: false,
             record_select_mode: false,
@@ -415,6 +424,26 @@ mod tests {
         assert!(hidden.iter().any(|k| k == "copy_text"));
         assert!(hidden.iter().any(|k| k == "pin"));
         assert!(!hidden.iter().any(|k| k == "not-a-tool"));
+    }
+
+    #[test]
+    fn no_guide_overrides_user_config() {
+        let follow = parse(&["rustpin.exe", "--capture-overlay", "--output", "shot.png"])
+            .expect("should detect capture-overlay mode");
+        assert_eq!(
+            follow.show_shortcut_guide, None,
+            "不传 --no-guide 应跟随配置"
+        );
+
+        let forced_off = parse(&[
+            "rustpin.exe",
+            "--capture-overlay",
+            "--output",
+            "shot.png",
+            "--no-guide",
+        ])
+        .expect("should detect capture-overlay mode");
+        assert_eq!(forced_off.show_shortcut_guide, Some(false));
     }
 
     #[test]

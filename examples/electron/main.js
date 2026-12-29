@@ -488,6 +488,8 @@ ipcMain.handle('rustpin:capture-native-overlay', async (_event, options = {}) =>
     copy: options.copy === true,
     snapWindows: options.snapWindows !== false,
     hideTools: normalizeHideTools(options.hideTools),
+    // 宿主想强制关掉蒙层里的快捷键引导时传 true；不传则跟随用户在桌面版里的设置。
+    hideShortcutGuide: options.hideShortcutGuide === true,
     timeoutMs: options.timeoutMs,
   });
 

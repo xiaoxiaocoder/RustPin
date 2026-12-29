@@ -318,6 +318,8 @@ pub struct NativeOverlayOptions {
     pub hide_tools: Option<Vec<String>>,
     /// 等待用户框选的最长毫秒数，默认 10 分钟。
     pub timeout_ms: Option<u32>,
+    /// 是否隐藏蒙层里的快捷键引导；不传时跟随用户配置，`true` 会补 `--no-guide`。
+    pub hide_shortcut_guide: Option<bool>,
 }
 
 /// `captureNativeOverlay` 的结果。
@@ -419,6 +421,9 @@ fn run_native_overlay(options: &NativeOverlayOptions) -> Result<NativeOverlayRes
     }
     if !options.snap_windows.unwrap_or(true) {
         command.arg("--no-snap");
+    }
+    if options.hide_shortcut_guide.unwrap_or(false) {
+        command.arg("--no-guide");
     }
     // 工具栏按钮黑名单：逗号拼接成单个参数，避免命令行被拆成多个 token。
     if let Some(hide_tools) = options.hide_tools.as_ref() {

@@ -99,6 +99,13 @@ export interface NativeOverlayOptions {
    * 未知键会被忽略（`rustpin.exe` 日志里告警），不会导致截图失败；隐藏后工具栏会自动重排。
    */
   hideTools?: string[];
+  /**
+   * 是否隐藏蒙层里的快捷键引导。
+   *
+   * 不传（`undefined`）时跟随用户在桌面版里的设置（`config.toml` 的 `show_shortcut_guide`）；
+   * 传 `true` 会强制隐藏，忽略用户配置（对应 `rustpin.exe --no-guide`）。
+   */
+  hideShortcutGuide?: boolean;
   /** 等待框选结束的最长毫秒数，默认 10 分钟。 */
   timeoutMs?: number;
 }
