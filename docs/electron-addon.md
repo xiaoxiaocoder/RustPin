@@ -132,6 +132,7 @@ const result = await rustpin.captureNativeOverlayAsync({
   output: 'C:/Temp/shot.png',   // 不传则写系统临时目录
   copy: false,                  // true 会额外写剪贴板
   snapWindows: true,            // 窗口吸附
+  hideTools: ['ocr', 'pin'],    // 隐藏工具栏按钮（黑名单，隐藏后自动重排）
   timeoutMs: 10 * 60 * 1000,
 });
 
@@ -143,8 +144,25 @@ console.log(result.path, result.width, result.height);
 `rustpin.exe` 本身走的是**一次性截图模式**，可以直接命令行验证：
 
 ```bat
-rustpin.exe --capture-overlay --output C:\Temp\shot.png [--copy] [--no-snap]
+rustpin.exe --capture-overlay --output C:\Temp\shot.png [--copy] [--no-snap] [--hide-tools ocr,pin]
 ```
+
+`--hide-tools` 的按钮键与桌面版"工具栏自定义"里的稳定键一一对应：
+
+| 键名 | 按钮 | 键名 | 按钮 |
+| --- | --- | --- | --- |
+| `shape` | 形状 | `long_screenshot` | 长截图 |
+| `pen` | 画笔 | `record_screen` | 录屏 |
+| `arrow` | 箭头 / 折线 | `copy_text` | 文字识别（别名 `ocr`） |
+| `text` | 文本 / 水印 | `translate` | 翻译 |
+| `step` | 序列号 | `pin` | 贴图 |
+| `mosaic` | 马赛克 | `save` | 保存 |
+| `eraser` | 橡皮擦 | `cancel` | 取消 |
+| `undo` | 撤销 | `copy` | 复制 |
+
+别名：`ocr` → `copy_text`、`long` → `long_screenshot`、`record` → `record_screen`。
+未知键**不会**导致失败：`rustpin.exe` 会打一条告警并忽略；隐藏后至少保留 1 个按钮（兜底 `copy`）。
+隐藏只影响本次调起，不写回用户配置。
 
 | 退出码 | 含义 | `NativeOverlayResult` |
 | --- | --- | --- |

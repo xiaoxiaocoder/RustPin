@@ -113,6 +113,16 @@ RUSTPIN_NATIVE_PATH=/path/to/rustpin.linux-loong64-legacy-gnu.node npm test
 rustpin.exe --capture-overlay --output C:\Temp\shot.png
 ```
 
+只想给用户留一部分工具时传 `hideTools`（黑名单，隐藏后工具栏自动重排，至少保留 1 个按钮）：
+
+```js
+await window.rustpin.captureNativeOverlay({ hideTools: ['ocr', 'pin'] });
+// 等价 CLI：rustpin.exe --capture-overlay --output shot.png --hide-tools ocr,pin
+```
+
+可用键见 `docs/electron-addon.md` 的按钮键表（`ocr`→`copy_text`、`long`→`long_screenshot`、`record`→`record_screen`），
+未知键只告警不失败，且不会写回用户配置。
+
 退出码：`0` 成功、`2` 取消、`3` 失败、`5` 只取色。详见 `docs/electron-addon.md`。
 
 ### 为什么不要等子进程退出再恢复主窗口

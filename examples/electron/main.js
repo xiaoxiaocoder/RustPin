@@ -35,6 +35,28 @@ function noteExeArch(file) {
 }
 
 /**
+ * 把调用方给的「隐藏工具栏按钮」参数收敛成纯字符串数组。
+ *
+ * 传进来的可能是 `['ocr']`、`'ocr,pin'` 或 `undefined`；这里只做归一化，键名合法性由
+ * `rustpin.exe` 自己校验（未知键会被忽略并在日志里告警）。
+ *
+ * @param {unknown} raw
+ * @returns {string[]|undefined}
+ */
+function normalizeHideTools(raw) {
+  if (raw == null) return undefined;
+  const list = Array.isArray(raw)
+    ? raw
+    : typeof raw === 'string'
+      ? raw.split(',')
+      : [];
+  const keys = list
+    .map((item) => (typeof item === 'string' ? item.trim() : ''))
+    .filter((key) => key !== '');
+  return keys.length > 0 ? keys : undefined;
+}
+
+/**
  * 原生蒙层要 spawn `rustpin.exe`，所以宿主要负责把它的路径交出去。
  *
  * 原生模块自己的解析顺序是「显式 appPath → 环境变量 RUSTPIN_APP_PATH → PATH」，
@@ -457,6 +479,7 @@ ipcMain.handle('rustpin:capture-native-overlay', async (_event, options = {}) =>
     output: outputPath,
     copy: options.copy === true,
     snapWindows: options.snapWindows !== false,
+    hideTools: normalizeHideTools(options.hideTools),
     timeoutMs: options.timeoutMs,
   });
 

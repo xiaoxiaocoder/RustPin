@@ -86,6 +86,15 @@ export interface NativeOverlayOptions {
   copy?: boolean;
   /** 是否启用窗口吸附，默认 `true`。 */
   snapWindows?: boolean;
+  /**
+   * 需要从截图工具栏隐藏的按钮键（黑名单）。
+   *
+   * 可用键：`shape` `pen` `arrow` `text` `step` `mosaic` `eraser` `undo`
+   * `long_screenshot` `record_screen` `copy_text` `translate` `pin` `save` `cancel` `copy`；
+   * 另支持别名 `ocr`→`copy_text`、`long`→`long_screenshot`、`record`→`record_screen`。
+   * 未知键会被忽略（`rustpin.exe` 日志里告警），不会导致截图失败；隐藏后工具栏会自动重排。
+   */
+  hideTools?: string[];
   /** 等待框选结束的最长毫秒数，默认 10 分钟。 */
   timeoutMs?: number;
 }

@@ -314,6 +314,8 @@ pub struct NativeOverlayOptions {
     pub copy: Option<bool>,
     /// 是否启用窗口吸附（默认 `true`）。
     pub snap_windows: Option<bool>,
+    /// 需要从截图工具栏隐藏的按钮键（黑名单）；键名见 `rustpin.exe --help` 与 README 的工具栏键表。
+    pub hide_tools: Option<Vec<String>>,
     /// 等待用户框选的最长毫秒数，默认 10 分钟。
     pub timeout_ms: Option<u32>,
 }
@@ -417,6 +419,17 @@ fn run_native_overlay(options: &NativeOverlayOptions) -> Result<NativeOverlayRes
     }
     if !options.snap_windows.unwrap_or(true) {
         command.arg("--no-snap");
+    }
+    // 工具栏按钮黑名单：逗号拼接成单个参数，避免命令行被拆成多个 token。
+    if let Some(hide_tools) = options.hide_tools.as_ref() {
+        let keys: Vec<&str> = hide_tools
+            .iter()
+            .map(|key| key.trim())
+            .filter(|key| !key.is_empty())
+            .collect();
+        if !keys.is_empty() {
+            command.arg("--hide-tools").arg(keys.join(","));
+        }
     }
 
     let mut child = command.spawn().map_err(|err| {
