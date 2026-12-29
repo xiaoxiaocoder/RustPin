@@ -7,6 +7,7 @@ const displaysBox = document.getElementById('displays');
 const infoLabel = document.getElementById('info');
 const pluginLabel = document.getElementById('plugin');
 const pluginButton = document.getElementById('btn-plugin');
+const hideMainCheckbox = document.getElementById('chk-hide-main');
 
 /** 当前展示的截图，保留原始 BGRA 数据以便复制/保存时零重编码。 */
 let current = null;
@@ -95,7 +96,10 @@ document.getElementById('btn-plugin').addEventListener('click', async () => {
 document.getElementById('btn-native').addEventListener('click', async () => {
   console.log('[renderer] btn-native clicked');
   try {
-    const payload = await window.rustpin.captureNativeOverlay({});
+    // hideMainWindow：截图期间是否把示例窗口藏起来，避免它出现在自己的截图里。
+    const payload = await window.rustpin.captureNativeOverlay({
+      hideMainWindow: hideMainCheckbox ? hideMainCheckbox.checked : true,
+    });
     console.log('[renderer] got payload:', JSON.stringify({
       cancelled: payload.cancelled,
       color: payload.color,

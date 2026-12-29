@@ -77,6 +77,17 @@
         word-break: break-all;
       }
       .meta { color: var(--muted); font-size: 11px; margin-top: 10px; }
+      .option {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin: 2px 0 12px;
+        color: var(--muted);
+        font-size: 12px;
+        cursor: pointer;
+        user-select: none;
+      }
+      .option input { accent-color: var(--accent); }
     </style>
   </head>
   <body>
@@ -92,6 +103,10 @@
       <aside>
         <h2>截图</h2>
         <button class="primary" id="btn-native">框选截图（原生蒙层 · Windows）</button>
+        <label class="option">
+          <input type="checkbox" id="chk-hide-main" checked />
+          截图时隐藏当前窗口
+        </label>
         <button id="btn-plugin">屏幕截图（libs/screenshot 插件）</button>
         <button id="btn-primary">主屏整屏</button>
         <button id="btn-all">所有屏幕合成</button>

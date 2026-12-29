@@ -35,25 +35,33 @@ function noteExeArch(file) {
 }
 
 /**
+ * 宿主侧默认的截图工具栏黑名单：一次性模式服务的是宿主应用，
+ * 长截图 / 录屏 / 贴图 / 保存这类「接管后续会话或另弹窗口」的能力交给宿主自己处理更稳。
+ *
+ * 调用方显式传 `hideTools` 就按传入的来，传 `[]` 表示一个也不隐藏（全部显示）。
+ */
+const DEFAULT_HIDE_TOOLS = ['ocr', 'pin', 'long', 'record', 'save', 'translate'];
+
+/**
  * 把调用方给的「隐藏工具栏按钮」参数收敛成纯字符串数组。
  *
  * 传进来的可能是 `['ocr']`、`'ocr,pin'` 或 `undefined`；这里只做归一化，键名合法性由
  * `rustpin.exe` 自己校验（未知键会被忽略并在日志里告警）。
  *
+ * 语义：`undefined` 取 [`DEFAULT_HIDE_TOOLS`]；`[]`（显式空数组）表示全部显示。
+ *
  * @param {unknown} raw
- * @returns {string[]|undefined}
+ * @returns {string[]}
  */
 function normalizeHideTools(raw) {
-  if (raw == null) return undefined;
   const list = Array.isArray(raw)
     ? raw
     : typeof raw === 'string'
       ? raw.split(',')
-      : [];
-  const keys = list
+      : DEFAULT_HIDE_TOOLS;
+  return list
     .map((item) => (typeof item === 'string' ? item.trim() : ''))
     .filter((key) => key !== '');
-  return keys.length > 0 ? keys : undefined;
 }
 
 /**

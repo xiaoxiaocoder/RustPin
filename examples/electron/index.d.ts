@@ -92,6 +92,10 @@ export interface NativeOverlayOptions {
    * 可用键：`shape` `pen` `arrow` `text` `step` `mosaic` `eraser` `undo`
    * `long_screenshot` `record_screen` `copy_text` `translate` `pin` `save` `cancel` `copy`；
    * 另支持别名 `ocr`→`copy_text`、`long`→`long_screenshot`、`record`→`record_screen`。
+   *
+   * 不传时本示例工程（`main.js`）会补一份默认黑名单
+   * `['ocr', 'pin', 'long', 'record', 'save', 'translate']`；传空数组 `[]` 表示**全部显示**。
+   * 原生模块与 `rustpin.exe` 本身不设默认：不传就一个也不隐藏。
    * 未知键会被忽略（`rustpin.exe` 日志里告警），不会导致截图失败；隐藏后工具栏会自动重排。
    */
   hideTools?: string[];

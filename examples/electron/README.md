@@ -120,8 +120,14 @@ await window.rustpin.captureNativeOverlay({ hideTools: ['ocr', 'pin'] });
 // 等价 CLI：rustpin.exe --capture-overlay --output shot.png --hide-tools ocr,pin
 ```
 
+不传 `hideTools` 时，示例工程的 `main.js` 会给一份默认黑名单 `['ocr','pin','long','record','save','translate']`
+（一次性模式把长截图/录屏/贴图/保存这类后续会话交给宿主自己处理）；要全部显示就传 `[]`。
+`rustpin.exe` 自身不设默认：不传 `--hide-tools` 就全部显示。
 可用键见 `docs/electron-addon.md` 的按钮键表（`ocr`→`copy_text`、`long`→`long_screenshot`、`record`→`record_screen`），
 未知键只告警不失败，且不会写回用户配置。
+
+界面上的「截图时隐藏当前窗口」勾选（默认勾选）对应 `hideMainWindow`：勾上时先藏宿主窗口再调起蒙层，
+否则宿主会把自己的窗口拍进去；这个开关只影响宿主，不传给 N-API。
 
 退出码：`0` 成功、`2` 取消、`3` 失败、`5` 只取色。详见 `docs/electron-addon.md`。
 

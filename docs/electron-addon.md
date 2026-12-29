@@ -132,7 +132,7 @@ const result = await rustpin.captureNativeOverlayAsync({
   output: 'C:/Temp/shot.png',   // 不传则写系统临时目录
   copy: false,                  // true 会额外写剪贴板
   snapWindows: true,            // 窗口吸附
-  hideTools: ['ocr', 'pin'],    // 隐藏工具栏按钮（黑名单，隐藏后自动重排）
+  hideTools: ['ocr', 'pin'],    // 隐藏工具栏按钮（不传则用默认黑名单；传 [] 全部显示）
   timeoutMs: 10 * 60 * 1000,
 });
 
@@ -163,6 +163,23 @@ rustpin.exe --capture-overlay --output C:\Temp\shot.png [--copy] [--no-snap] [--
 别名：`ocr` → `copy_text`、`long` → `long_screenshot`、`record` → `record_screen`。
 未知键**不会**导致失败：`rustpin.exe` 会打一条告警并忽略；隐藏后至少保留 1 个按钮（兜底 `copy`）。
 隐藏只影响本次调起，不写回用户配置。
+
+**默认值**：`rustpin.exe` 自己不设默认隐藏项——不传 `--hide-tools` 就全部显示，隐藏策略留在宿主侧。
+示例工程（`examples/electron`）在调用方不传 `hideTools` 时会给一份黑名单：一次性模式是给宿主应用用的，
+长截图/录屏/贴图/保存这些「接管后续会话或另弹窗口」的能力交给宿主更稳：
+
+```js
+['ocr', 'pin', 'long', 'record', 'save', 'translate']
+```
+
+要**全部显示**就显式传空数组（此时不会给 `rustpin.exe` 加 `--hide-tools`）：
+
+```js
+await rustpin.captureNativeOverlayAsync({ appPath, output, hideTools: [] });
+```
+
+示例工程里还提供了一个宿主侧开关 `hideMainWindow`（界面上是「截图时隐藏当前窗口」勾选框，默认勾选）：
+勾选时先把宿主窗口藏起来再调起蒙层，否则宿主窗口会出现在自己的截图里。它只影响宿主，不传给 N-API。
 
 | 退出码 | 含义 | `NativeOverlayResult` |
 | --- | --- | --- |
