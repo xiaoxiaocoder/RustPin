@@ -115,3 +115,27 @@ cd examples/electron && node scripts/build-native.mjs --arch x64 --app && npm st
 - 不重写 Windows 的 GDI 蒙层（它解决的是 Windows 合成器下的零闪烁问题，mac 不需要）
 - 不为 macOS 复刻 UIA 控件树（元素吸附在 mac 上降级为空列表，功能可用、精度下降）
 - 不在 Linux 云主机上尝试交叉编译 macOS（缺 Apple SDK，`cargo check --target *-apple-darwin` 无法进行）
+
+## 8. 范围收敛（已实现，2026-12-30）
+
+按需求确认：**macOS 不需要贴图、文字识别（OCR）、翻译、长截图、录屏**，这些能力整块按「不支持」处理，
+不补实现。落地方式是一张能力表加三处拦截：
+
+- `crates/rustpin-app/src/capabilities.rs`：`PIN` / `TEXT_RECOGNITION` / `TRANSLATE` /
+  `LONG_SCREENSHOT` / `RECORD_SCREEN` 五个常量（Windows 全 `true`，macOS 全 `false`），
+  外加 `UNSUPPORTED_TOOLBAR_KEYS` 与 `unsupported_outcome()`。
+- **工具栏**：`config::visible_toolbar_actions_for` 过滤掉能力表里的键，按钮不渲染、不占位，
+  也不写回用户配置。macOS 上工具栏因此只剩标注组 + 复制 / 保存 / 取消。
+- **框选确认**：`session::pickers` 的 `confirm_pin` / `confirm_copy_text` / `confirm_translate` /
+  `confirm_long_screenshot` / `confirm_record_screen` 一律返回 `None`。
+- **事件入口**：`app::dispatch` 里的 `RecordScreen` / `PinClipboard` / `TogglePinsVisibility` /
+  `RestoreLastPin` 直接拒绝并弹一条「当前平台暂不支持…」的提示；`app::capture` 在结果派发处
+  再做一次兜底，任何路径冒出来的不支持结果都只写日志 + 提示，不进实现。
+- 蒙层内联 OCR / 翻译（`overlay::actions::start_inline_ocr` / `start_inline_translation`）同样先查能力表。
+
+因此第 3 节里的 P2（长截图缩略图、录屏标注层、录屏 HUD）与 P3 的 MP4 录屏**不再需要做**；
+`rustpin-stitch` / `rustpin-recorder` 在 macOS 上保持「能编译、不调用」的状态。
+
+**仍待处理**：`Cargo.toml` 的依赖裁剪（`ort`、MediaFoundation 相关依赖在 macOS 上仍会被编译，
+只是不链接进运行路径）留到 mac 编译门通过之后再做——那需要给 `config` / `overlay` 里的
+`OcrConfig` 类型加条件编译，在没有编译器的前提下改动风险高于收益。

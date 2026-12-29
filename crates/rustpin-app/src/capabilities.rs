@@ -78,6 +78,7 @@ mod tests {
     #[test]
     fn unsupported_keys_are_real_toolbar_keys() {
         for key in UNSUPPORTED_TOOLBAR_KEYS {
+            let key = *key;
             assert!(
                 crate::config::toolbar_slot_meta_for(crate::config::ToolbarKind::Screenshot, key)
                     .is_some(),
