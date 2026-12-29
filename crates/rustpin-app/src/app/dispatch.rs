@@ -11,6 +11,7 @@ use super::{
     AppController, CLIPBOARD_DEBOUNCE_DELAY,
 };
 use crate::app_events::{self, AppEvent};
+use crate::capabilities;
 use crate::config::AppConfig;
 use crate::controller_bus::{self, ControllerMsg};
 use crate::{
@@ -444,6 +445,13 @@ fn dispatch_controller_msg(msg: ControllerMsg) {
     }
 }
 
+/// 平台不支持的能力：写一条日志并弹一次轻提示，避免热键/托盘点了像没反应。
+fn notify_unsupported(feature: &str) {
+    let msg = capabilities::unsupported_message(feature);
+    warn!("{msg}");
+    toast::show_pill_error(msg);
+}
+
 /// 统一处理来自热键、托盘菜单与跨平台事件源的 [`AppEvent`]。
 fn dispatch_app_event(event: AppEvent) {
     match event {
@@ -460,6 +468,10 @@ fn dispatch_app_event(event: AppEvent) {
             with_controller_mut(AppController::capture_fullscreen);
         }
         AppEvent::RecordScreen => {
+            if !capabilities::RECORD_SCREEN {
+                notify_unsupported("录屏");
+                return;
+            }
             with_controller_mut(AppController::start_record_select);
         }
         AppEvent::DemoCanvas => {
@@ -471,14 +483,26 @@ fn dispatch_app_event(event: AppEvent) {
             }
         }
         AppEvent::PinClipboard => {
+            if !capabilities::PIN {
+                notify_unsupported("贴图");
+                return;
+            }
             if let Err(err) = pin::pin_from_clipboard() {
                 error!("failed to pin clipboard: {err}");
             }
         }
         AppEvent::TogglePinsVisibility => {
+            if !capabilities::PIN {
+                notify_unsupported("贴图");
+                return;
+            }
             let _ = pin::toggle_all_pins_visibility();
         }
         AppEvent::RestoreLastPin => {
+            if !capabilities::PIN {
+                notify_unsupported("贴图");
+                return;
+            }
             if let Err(err) = pin::restore_last_pin() {
                 error!("failed to restore closed pin: {err}");
             }

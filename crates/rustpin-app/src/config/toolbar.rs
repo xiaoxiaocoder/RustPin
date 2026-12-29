@@ -509,6 +509,9 @@ pub fn visible_toolbar_actions_for(
     norm_order
         .iter()
         .filter(|k| !norm_hidden.iter().any(|h| h == k.as_str()))
+        // 平台能力（如 macOS 不提供贴图/文字识别/翻译/长截图/录屏）优先于用户自定义，
+        // 保证按钮不渲染、不留空洞，也不会写回用户的工具栏配置。
+        .filter(|k| !crate::capabilities::is_unsupported_toolbar_key(k))
         .filter_map(|k| toolbar_slot_meta_for(kind, k).and_then(|m| m.action))
         .collect()
 }

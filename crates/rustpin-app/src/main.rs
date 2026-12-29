@@ -2,6 +2,7 @@
 
 mod app;
 mod canvas;
+mod capabilities;
 mod capture_once;
 mod config;
 mod feedback;
