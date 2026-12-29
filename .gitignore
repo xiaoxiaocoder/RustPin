@@ -24,9 +24,12 @@ desktop.ini
 # Node / Electron 示例
 node_modules/
 examples/electron/artifacts/
+examples/electron/test/reports/
 
 # 打包产物（CI 与本地产出，不入库）
 /artifacts/
 
 # npm 安装 electron 依赖时生成，示例不需要锁定
 /examples/electron/package-lock.json
+examples/electron/libs/screenshot/electron-v*/
+.trae-html-share-packages/

@@ -177,8 +177,9 @@ rustpin.exe --capture-overlay --output C:\Temp\shot.png [--copy] [--no-snap]
 const appPath = path.join(process.resourcesPath, 'rustpin', 'rustpin.exe');
 ```
 
-- 其它平台调用会直接抛错（提示只在 Windows 可用），宿主应退回 `captureRegion` + 自绘蒙层。
-  macOS / 信创上的等价体验用仓库自带的 HTML 蒙层（`renderer/overlay.html`）。
+- 其它平台调用会直接抛错（提示只在 Windows 可用），宿主应退回 `captureRegion` + 自绘蒙层，
+  或者接一份平台自己的截图插件：示例里 `examples/electron/libs/screenshot/` 就是这种接法的完整样本
+  （第三方 `screencapture.node`，带 Qt 蒙层与标注，结果落系统剪贴板）。
 
 ## 四、平台差异与坑
 
