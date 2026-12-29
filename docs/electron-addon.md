@@ -133,6 +133,7 @@ const result = await rustpin.captureNativeOverlayAsync({
   copy: false,                  // true 会额外写剪贴板
   snapWindows: true,            // 窗口吸附
   hideTools: ['ocr', 'pin'],    // 隐藏工具栏按钮（不传则用默认黑名单；传 [] 全部显示）
+  hideShortcutGuide: true,      // 隐藏蒙层里的快捷键引导（不传则跟随桌面版设置）
   timeoutMs: 10 * 60 * 1000,
 });
 
@@ -144,7 +145,7 @@ console.log(result.path, result.width, result.height);
 `rustpin.exe` 本身走的是**一次性截图模式**，可以直接命令行验证：
 
 ```bat
-rustpin.exe --capture-overlay --output C:\Temp\shot.png [--copy] [--no-snap] [--hide-tools ocr,pin]
+rustpin.exe --capture-overlay --output C:\Temp\shot.png [--copy] [--no-snap] [--no-guide] [--hide-tools ocr,pin]
 ```
 
 `--hide-tools` 的按钮键与桌面版"工具栏自定义"里的稳定键一一对应：
@@ -180,6 +181,10 @@ await rustpin.captureNativeOverlayAsync({ appPath, output, hideTools: [] });
 
 示例工程里还提供了一个宿主侧开关 `hideMainWindow`（界面上是「截图时隐藏当前窗口」勾选框，默认勾选）：
 勾选时先把宿主窗口藏起来再调起蒙层，否则宿主窗口会出现在自己的截图里。它只影响宿主，不传给 N-API。
+
+`--no-guide` 是蒙层里那条快捷键引导（Esc 取消 / Enter 确认那栏）的按次开关：不传就跟随用户配置
+`config.toml` 的 `show_shortcut_guide`（桌面版设置中心 → 系统 →「截图时显示快捷键引导」），
+传了则强制隐藏。N-API 侧对应 `hideShortcutGuide: true`，示例 `main.js` 只在显式传 `true` 时才补这个参数。
 
 | 退出码 | 含义 | `NativeOverlayResult` |
 | --- | --- | --- |
