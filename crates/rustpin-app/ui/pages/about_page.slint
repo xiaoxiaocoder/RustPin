@@ -4,7 +4,8 @@ import { FlatComboBox } from "../components/inputs.slint";
 
 // Tab 4: 关于
 export component AboutPage inherits VerticalLayout {
-    in-out property <string> app-version: "v0.4.1";
+    in property <image> app-icon: @image-url("@/assets/icon.png");
+    in-out property <string> app-version: "v1.0.0";
     in-out property <string> env-badge-text: "";
     in-out property <string> data-dir-display: "";
     in-out property <string> update-status-text: "尚未检查更新";
@@ -53,7 +54,7 @@ export component AboutPage inherits VerticalLayout {
                     height: 56px;
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
-                    source: @image-url("@/assets/icon.png");
+                    source: root.app-icon;
                     image-fit: contain;
                 }
             }
@@ -82,7 +83,7 @@ export component AboutPage inherits VerticalLayout {
                 bg: Palette.bg-tag-blue;
                 fg: Palette.text-accent;
                 interactive: true;
-                tooltip-text: "点击复制环境与版本信息";
+                tooltip-text: "点击复制环境信息";
                 clicked => { root.copy-env-info(); }
             }
         }
