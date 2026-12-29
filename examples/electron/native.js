@@ -22,8 +22,24 @@ const ARCH_ALIASES = {
   mips64el: 'mips64el',
 };
 
-function artifactSuffix() {
-  const arch = ARCH_ALIASES[process.arch] || process.arch;
+/** cargo target triple → 本仓库用的架构名（`i686-pc-windows-msvc` → `ia32`）。 */
+const TRIPLE_ARCH = {
+  i686: 'ia32',
+  x86_64: 'x64',
+  aarch64: 'arm64',
+  loongarch64: 'loong64',
+  mips64el: 'mips64el',
+  mips64: 'mips64el',
+};
+
+function archFromTriple(triple) {
+  if (!triple) return null;
+  const tripleArch = String(triple).split('-')[0];
+  return TRIPLE_ARCH[tripleArch] || null;
+}
+
+function artifactSuffix(archOverride) {
+  const arch = ARCH_ALIASES[archOverride || process.arch] || archOverride || process.arch;
   switch (process.platform) {
     case 'win32':
       return `win32-${arch}-msvc`;
@@ -33,6 +49,65 @@ function artifactSuffix() {
       return `linux-${arch}-gnu`;
     default:
       return `${process.platform}-${arch}`;
+  }
+}
+
+const PE_MACHINE = { 0x014c: 'ia32', 0x8664: 'x64', 0xaa64: 'arm64', 0x01c4: 'arm' };
+const ELF_MACHINE = { 3: 'ia32', 62: 'x64', 183: 'arm64', 243: 'riscv64', 258: 'loong64' };
+
+/**
+ * 读二进制头判断它到底是哪个架构。
+ *
+ * 存在的意义：`artifacts/` 里的文件名是人手/脚本拼出来的，可能和内容不一致——
+ * 最典型的是用 x64 的 cargo 在 32 位 Node 下构建，产物被命名成 `win32-ia32-msvc`，
+ * 加载时报一句 `is not a valid Win32 application`，完全看不出真正原因。
+ *
+ * @returns {'ia32'|'x64'|'arm64'|'loong64'|'mips64el'|'riscv64'|'unknown'|null}
+ *          null 表示不是可执行格式（比如根本不是二进制）。
+ */
+function readBinaryArch(file) {
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+    const head = Buffer.alloc(4096);
+    const n = fs.readSync(fd, head, 0, 4096, 0);
+
+    // PE：MZ + e_lfanew + "PE\0\0" + machine
+    if (n >= 64 && head[0] === 0x4d && head[1] === 0x5a) {
+      const peOffset = head.readUInt32LE(0x3c);
+      if (peOffset + 6 > n) return 'unknown';
+      if (head.toString('latin1', peOffset, peOffset + 4) !== 'PE\0\0') return 'unknown';
+      return PE_MACHINE[head.readUInt16LE(peOffset + 4)] || 'unknown';
+    }
+
+    // ELF：e_ident + e_machine（小端/大端看 EI_DATA）
+    if (n >= 20 && head.toString('latin1', 0, 4) === '\x7fELF') {
+      const is64 = head[4] === 2;
+      const machine = head[5] === 2 ? head.readUInt16BE(18) : head.readUInt16LE(18);
+      if (machine === 8) return is64 && head[5] === 1 ? 'mips64el' : 'unknown';
+      return ELF_MACHINE[machine] || 'unknown';
+    }
+
+    // Mach-O：64 位小端 magic，cputype 区分 x86_64 / arm64
+    if (n >= 8 && head.readUInt32LE(0) === 0xfeedfacf) {
+      const cpu = head.readUInt32LE(4);
+      if (cpu === 0x01000007) return 'x64';
+      if (cpu === 0x0100000c) return 'arm64';
+      return 'unknown';
+    }
+    if (n >= 8 && head.readUInt32BE(0) === 0xcafebabe) return 'fat';
+
+    return null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        /* ignore */
+      }
+    }
   }
 }
 
@@ -81,11 +156,24 @@ function buildHint() {
 
 function loadNative() {
   const tried = [];
+  const mismatched = [];
+  const expected = ARCH_ALIASES[process.arch] || process.arch;
+
   for (const candidate of candidates()) {
     if (!fs.existsSync(candidate)) {
       tried.push(`${candidate} (missing)`);
       continue;
     }
+
+    // 文件名对不上内容时提前拦下：直接 require 只会得到
+    // `is not a valid Win32 application`，看不出是产物架构错了。
+    const actual = readBinaryArch(candidate);
+    if (actual && actual !== 'fat' && actual !== 'unknown' && actual !== expected) {
+      mismatched.push(`${candidate} 实际是 ${actual} 产物`);
+      tried.push(`${candidate} (架构不符：${actual} ≠ ${expected})`);
+      continue;
+    }
+
     // cargo 直接产出的 dylib/so 与 `.node` 二进制等价，只是扩展名不同。
     if (candidate.endsWith('.node')) return require(candidate);
     const temp = path.join(
@@ -95,10 +183,20 @@ function loadNative() {
     if (!fs.existsSync(temp)) fs.copyFileSync(candidate, temp);
     return require(temp);
   }
+
+  const mismatchHint =
+    mismatched.length > 0
+      ? `\n注意：以下文件的文件名骗人，内容不是 ${process.platform}-${expected} 的产物：\n  ` +
+        `${mismatched.join('\n  ')}\n` +
+        `  用对应架构的 cargo 重新构建（例如 32 位：rustup target add i686-pc-windows-msvc，` +
+        `然后 CARGO_BUILD_TARGET=i686-pc-windows-msvc npm run build:native），` +
+        `或者把 Electron/Node 换回与产物一致的位数。`
+      : '';
+
   throw new Error(
     `未找到 RustPin 原生模块（${process.platform}-${process.arch}），请先执行 npm run build:native。` +
-      `已尝试：\n  ${tried.join('\n  ')}${buildHint()}`,
+      `已尝试：\n  ${tried.join('\n  ')}${buildHint()}${mismatchHint}`,
   );
 }
 
-module.exports = { loadNative, artifactSuffix, REPO_ROOT };
+module.exports = { loadNative, artifactSuffix, archFromTriple, readBinaryArch, REPO_ROOT };

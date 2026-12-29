@@ -5,9 +5,12 @@ const empty = document.getElementById('empty');
 const sizeLabel = document.getElementById('size');
 const displaysBox = document.getElementById('displays');
 const infoLabel = document.getElementById('info');
+const pluginLabel = document.getElementById('plugin');
+const pluginButton = document.getElementById('btn-plugin');
 
 /** 当前展示的截图，保留原始 BGRA 数据以便复制/保存时零重编码。 */
 let current = null;
+let pluginInfo = null;
 
 function show(payload) {
   current = payload;
@@ -17,19 +20,49 @@ function show(payload) {
   sizeLabel.textContent = `${payload.width} × ${payload.height} 物理像素 · 起点 (${payload.x}, ${payload.y}) · 缩放 ${payload.scaleFactor}×`;
 }
 
-async function refresh() {
-  const info = await window.rustpin.info();
-  infoLabel.textContent = `Electron ${info.electron} · Node ${info.node} · 后端 ${info.backend.name} (${info.backend.platform}/${info.backend.arch}) · N-API ${info.backend.napiVersion}`;
-  const displays = await window.rustpin.displays();
-  displaysBox.textContent = displays
-    .map(
-      (d) =>
-        `#${d.index} ${d.name}\n  ${d.width}x${d.height} @ ${d.x},${d.y} · ${d.scaleFactor}×${d.isPrimary ? ' · 主屏' : ''}`,
-    )
-    .join('\n');
-  if (!info.hasPermission) {
-    empty.textContent = '未获得屏幕录制权限，请在系统设置中授权后重启应用';
+/** 插件按 Electron 版本 + 平台 + 架构编译，这里把「缺哪份产物」直接显示出来。 */
+async function refreshPlugin() {
+  try {
+    pluginInfo = await window.rustpinScreenshot.info();
+  } catch (err) {
+    pluginLabel.textContent = `截图插件状态：读取失败（${err.message}）`;
+    pluginButton.disabled = true;
+    return;
   }
+  if (pluginInfo.available) {
+    pluginLabel.textContent = `截图插件状态：可用（${pluginInfo.folderName}）`;
+    return;
+  }
+  pluginButton.disabled = true;
+  pluginLabel.textContent = `截图插件状态：本机没有 ${pluginInfo.folderName}/screencapture.node；仓库里现有 ${pluginInfo.bundles.join(' / ') || '(空)'}`;
+}
+
+async function refresh() {
+  try {
+    const info = await window.rustpin.info();
+    infoLabel.textContent = `Electron ${info.electron} · Node ${info.node} · 后端 ${info.backend.name} (${info.backend.platform}/${info.backend.arch}) · N-API ${info.backend.napiVersion}`;
+    const displays = await window.rustpin.displays();
+    displaysBox.textContent = displays
+      .map(
+        (d) =>
+          `#${d.index} ${d.name}\n  ${d.width}x${d.height} @ ${d.x},${d.y} · ${d.scaleFactor}×${d.isPrimary ? ' · 主屏' : ''}`,
+      )
+      .join('\n');
+    if (!info.hasPermission) {
+      empty.textContent = '未获得屏幕录制权限，请在系统设置中授权后重启应用';
+    }
+  } catch (err) {
+    // 常见原因：换了 Electron 位数（x64/ia32），原生产物架构对不上。
+    infoLabel.textContent = `RustPin 原生模块不可用：${err.message}`;
+    displaysBox.textContent = String(err.message);
+    document.getElementById('btn-primary').disabled = true;
+    document.getElementById('btn-all').disabled = true;
+    document.getElementById('btn-native').disabled = true;
+    document.getElementById('btn-copy').disabled = true;
+    document.getElementById('btn-save').disabled = true;
+  }
+  // 插件和 RustPin 原生模块互相独立，单独探测，不因另一个失败而不跑。
+  await refreshPlugin();
 }
 
 document.getElementById('btn-primary').addEventListener('click', async () => {
@@ -42,13 +75,20 @@ document.getElementById('btn-all').addEventListener('click', async () => {
   show(await window.rustpin.captureAll());
 });
 
-document.getElementById('btn-region').addEventListener('click', async () => {
+document.getElementById('btn-plugin').addEventListener('click', async () => {
+  sizeLabel.textContent = '已调起截图插件窗口…（若没看到窗口，看下面一行插件状态）';
   try {
-    const image = await window.rustpin.selectRegion();
-    show(image);
+    const payload = await window.rustpinScreenshot.capture({});
+    if (payload.cancelled) {
+      sizeLabel.textContent = '已取消';
+      return;
+    }
+    show(payload);
+    sizeLabel.textContent += ` · 插件耗时 ${payload.elapsedMs}ms`;
   } catch (err) {
-    // 用户按 Esc 取消属于正常路径。
-    console.info('[rustpin] cancel region:', err.message);
+    console.error('[renderer] screenshot plugin error:', err);
+    const [first] = String(err.message).split('\n');
+    sizeLabel.textContent = `${first}（可改用「框选截图（原生蒙层）」）`;
   }
 });
 

@@ -8,7 +8,6 @@ contextBridge.exposeInMainWorld('rustpin', {
   captureDisplay: (index) => ipcRenderer.invoke('rustpin:capture-display', index),
   captureRegion: (rect) => ipcRenderer.invoke('rustpin:capture-region', rect),
   captureAll: () => ipcRenderer.invoke('rustpin:capture-all'),
-  selectRegion: () => ipcRenderer.invoke('rustpin:select-region'),
   captureNativeOverlay: (options) => ipcRenderer.invoke('rustpin:capture-native-overlay', options),
   copy: (image) => ipcRenderer.invoke('rustpin:copy', image),
   save: (image) => ipcRenderer.invoke('rustpin:save', image),
@@ -16,8 +15,9 @@ contextBridge.exposeInMainWorld('rustpin', {
   savePng: (payload) => ipcRenderer.invoke('rustpin:save-png', payload),
 });
 
-contextBridge.exposeInMainWorld('rustpinOverlay', {
-  onInit: (handler) => ipcRenderer.on('overlay:init', (_event, payload) => handler(payload)),
-  commit: (payload) => ipcRenderer.invoke('overlay:commit', payload),
-  cancel: () => ipcRenderer.invoke('overlay:cancel'),
+// 第三方插件（libs/screenshot/screencapture.node）单独一个桥，和 RustPin 原生模块划清界限：
+// 它的产物是按 Electron 版本/平台/架构编译的，未打包时通常只有部分架构可用。
+contextBridge.exposeInMainWorld('rustpinScreenshot', {
+  info: () => ipcRenderer.invoke('screenshot:info'),
+  capture: (options) => ipcRenderer.invoke('screenshot:capture', options),
 });
