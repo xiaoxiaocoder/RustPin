@@ -201,6 +201,15 @@ pub fn write_image_to_clipboard(frame: &CapturedFrame) -> Result<(), PlatformErr
     native().write_image(frame)
 }
 
+/// 写入已编码好的 PNG：调用方已经为历史归档/落盘编过一次图时用它，省掉重复编码。
+#[inline]
+pub fn write_image_to_clipboard_encoded(
+    frame: &CapturedFrame,
+    png_bytes: &[u8],
+) -> Result<(), PlatformError> {
+    native().write_image_encoded(frame, png_bytes)
+}
+
 #[inline]
 pub fn write_text_to_clipboard(text: &str) -> Result<(), PlatformError> {
     native().write_text(text)

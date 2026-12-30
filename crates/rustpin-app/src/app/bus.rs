@@ -49,6 +49,8 @@ pub(crate) enum ControllerMsg {
         prepared: crate::history::PreparedHistoryImage,
         category: crate::history::HistoryCategory,
         kind: &'static str,
+        /// 是否按 `auto_save` 配置再落一份文件（复用已编码 PNG，不再重复编码）。
+        auto_save: bool,
     },
     SaveImageFailed(String),
     ClipboardUpdated,

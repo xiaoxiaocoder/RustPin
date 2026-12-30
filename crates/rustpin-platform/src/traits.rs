@@ -87,6 +87,15 @@ pub trait TrayHandle: Sized {
 /// 剪贴板读写与变更监听服务 Trait。
 pub trait ClipboardService {
     fn write_image(&self, frame: &CapturedFrame) -> Result<(), PlatformError>;
+    /// 写入已编码好的 PNG 字节（同一张图只需编码一次时用），默认回退为 `write_image`。
+    fn write_image_encoded(
+        &self,
+        frame: &CapturedFrame,
+        png_bytes: &[u8],
+    ) -> Result<(), PlatformError> {
+        let _ = png_bytes;
+        self.write_image(frame)
+    }
     fn write_text(&self, text: &str) -> Result<(), PlatformError>;
     fn read_content(&self) -> Result<Option<ClipboardContent>, PlatformError>;
     /// 注册系统剪贴板变更监听（绑定至平台消息桥接窗口；未实现的平台默认返回 `Unsupported`）。

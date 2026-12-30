@@ -46,8 +46,13 @@ impl Drop for ClipboardGuard {
 
 /// 单次剪贴板事务同时写入 CF_DIBV5（兼容传统软件）与 PNG（保留透明通道）。
 pub fn write_image_to_clipboard(frame: &CapturedFrame) -> Result<(), PlatformError> {
-    let dibv5 = build_dibv5_bytes(frame);
     let png_bytes = frame.encode_png()?;
+    write_image_with_png(frame, &png_bytes)
+}
+
+/// 复用调用方已编码好的 PNG 执行同一次剪贴板事务（DIBV5 由帧现算，只是一次整块拷贝）。
+pub fn write_image_with_png(frame: &CapturedFrame, png_bytes: &[u8]) -> Result<(), PlatformError> {
+    let dibv5 = build_dibv5_bytes(frame);
     let png_format = unsafe { RegisterClipboardFormatW(w!("PNG")) };
 
     let _guard = ClipboardGuard::open()?;
@@ -57,7 +62,7 @@ pub fn write_image_to_clipboard(frame: &CapturedFrame) -> Result<(), PlatformErr
 
     set_clipboard_bytes(CF_DIBV5, &dibv5)?;
     if png_format != 0 {
-        set_clipboard_bytes(png_format, &png_bytes)?;
+        set_clipboard_bytes(png_format, png_bytes)?;
     }
 
     Ok(())

@@ -5,7 +5,8 @@ use std::sync::mpsc;
 
 use rustpin_core::{CapturedFrame, PhysicalPoint, PhysicalRect};
 use rustpin_platform::{
-    pick_save_png_path, write_image_to_clipboard, write_text_to_clipboard, WindowHandle,
+    pick_save_png_path, write_image_to_clipboard, write_image_to_clipboard_encoded,
+    write_text_to_clipboard, WindowHandle,
 };
 use tracing::{error, info, warn};
 
@@ -82,6 +83,50 @@ pub(super) fn complete_capture_on_main_thread() {
     }
 }
 
+/// 后台完成一次「复制」的收尾：一次 PNG 编码同时喂给剪贴板、历史归档与自动保存。
+fn spawn_copy_image_worker(cropped: CapturedFrame, quick_copy: bool) {
+    let started = std::time::Instant::now();
+    let width = cropped.width();
+    let height = cropped.height();
+    let spawned = std::thread::Builder::new()
+        .name("rustpin-copy-image".into())
+        .spawn(move || {
+            let prepared = PreparedHistoryImage::from_frame(&cropped);
+            // 剪贴板优先：用户按下确认后往往立刻粘贴，结果要尽早可用。
+            let copied = match prepared.as_ref() {
+                Ok(prepared) => write_image_to_clipboard_encoded(&cropped, &prepared.png_bytes),
+                Err(err) => {
+                    error!("failed to encode copied screenshot: {err}");
+                    write_image_to_clipboard(&cropped)
+                }
+            };
+            match copied {
+                Ok(()) => info!(
+                    width,
+                    height,
+                    quick_copy,
+                    took_ms = started.elapsed().as_millis() as u64,
+                    "copied screenshot to clipboard"
+                ),
+                Err(err) => {
+                    error!("clipboard write failed: {err}");
+                    controller_bus::send(ControllerMsg::SaveImageFailed("写入剪贴板失败".into()));
+                }
+            }
+            if let Ok(prepared) = prepared {
+                controller_bus::send(ControllerMsg::ArchivePreparedImage {
+                    prepared,
+                    category: HistoryCategory::Screenshot,
+                    kind: "截图 · 复制",
+                    auto_save: true,
+                });
+            }
+        });
+    if let Err(err) = spawned {
+        error!("failed to spawn copy image worker thread: {err}");
+    }
+}
+
 fn drop_snapshot_async(snapshot: CapturedFrame) {
     if !snapshot.bgra.is_empty() {
         let _ = std::thread::Builder::new()
@@ -120,6 +165,7 @@ fn spawn_save_image_worker(
                         prepared,
                         category: HistoryCategory::Screenshot,
                         kind: "截图 · 保存",
+                        auto_save: false,
                     });
                 }
                 Ok(None) => {
@@ -206,27 +252,11 @@ fn handle_capture_outcome(
                 return;
             };
             rustpin_core::apply_corner_radius_mask(&mut cropped, corner_radius);
-            with_controller_mut(|c| {
-                c.archive_capture(&cropped, HistoryCategory::Screenshot, "截图 · 复制", true)
-            });
-            match write_image_to_clipboard(&cropped) {
-                Ok(()) => {
-                    if quick_copy {
-                        toast::show_capture_copied();
-                    }
-                    info!(
-                        width = cropped.width(),
-                        height = cropped.height(),
-                        quick_copy,
-                        "copied screenshot to clipboard"
-                    );
-                }
-                Err(err) => {
-                    error!("clipboard write failed: {err}");
-                    if quick_copy {
-                        toast::show_pill_error("写入剪贴板失败".into());
-                    }
-                }
+            // 主线程只做裁剪与圆角（几十毫秒级）：整图 PNG 编码、剪贴板写入与历史归档
+            // 原本全同步跑在这里，4K 屏上一次复制要几秒，用户看到的就是「结果迟迟不出现」。
+            spawn_copy_image_worker(cropped, quick_copy);
+            if quick_copy {
+                toast::show_capture_copied();
             }
         }
         CaptureOutcome::SaveImage(rect) => {

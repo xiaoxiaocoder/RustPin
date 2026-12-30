@@ -51,6 +51,14 @@ impl ClipboardService for WindowsPlatform {
         clipboard::write_image_to_clipboard(frame)
     }
 
+    fn write_image_encoded(
+        &self,
+        frame: &CapturedFrame,
+        png_bytes: &[u8],
+    ) -> Result<(), PlatformError> {
+        clipboard::write_image_with_png(frame, png_bytes)
+    }
+
     fn write_text(&self, text: &str) -> Result<(), PlatformError> {
         clipboard::write_text_to_clipboard(text)
     }

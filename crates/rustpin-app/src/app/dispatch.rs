@@ -247,8 +247,9 @@ fn dispatch_controller_msg(msg: ControllerMsg) {
             prepared,
             category,
             kind,
+            auto_save,
         } => {
-            with_controller_mut(|c| c.archive_prepared_image(prepared, category, kind));
+            with_controller_mut(|c| c.archive_prepared_image(prepared, category, kind, auto_save));
         }
         ControllerMsg::SaveImageFailed(message) => {
             toast::show_pill_error(message);

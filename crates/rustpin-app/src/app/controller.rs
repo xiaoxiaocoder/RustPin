@@ -223,7 +223,21 @@ impl AppController {
         prepared: crate::history::PreparedHistoryImage,
         category: HistoryCategory,
         kind: &str,
+        auto_save: bool,
     ) {
+        // 自动保存直接复用已编码的 PNG 字节，避免在已有一次编码之外再编一遍整图。
+        if auto_save && self.config.auto_save {
+            let dir = crate::record_ui::record_output_dir(&self.config);
+            if let Err(err) = std::fs::create_dir_all(&dir) {
+                error!(dir = %dir.display(), "failed to create auto-save dir: {err}");
+            } else {
+                let path = dir.join(self.config.format_auto_save_filename());
+                match std::fs::write(&path, &prepared.png_bytes) {
+                    Ok(()) => info!(path = %path.display(), "auto-saved screenshot"),
+                    Err(err) => error!(path = %path.display(), "auto-save PNG failed: {err}"),
+                }
+            }
+        }
         if let Err(err) = self.history.record_prepared_image(prepared, category, kind) {
             error!("failed to record capture history: {err}");
         } else {

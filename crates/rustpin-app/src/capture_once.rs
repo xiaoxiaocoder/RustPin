@@ -156,8 +156,8 @@ pub fn run(options: CaptureOnceOptions) -> i32 {
                 }
                 slot.finished = true;
                 if let Some(overlay) = slot.overlay.take() {
-                    let (snapshot, outcome, _prefs, _corner) = overlay.take_result();
-                    slot.result = Some((snapshot, outcome));
+                    let (snapshot, outcome, _prefs, corner_level) = overlay.take_result();
+                    slot.result = Some((snapshot, outcome, corner_level));
                 }
                 settings_ui::quit_event_loop();
             },
@@ -176,7 +176,8 @@ pub fn run(options: CaptureOnceOptions) -> i32 {
 
 struct OnceState {
     overlay: Option<ActiveOverlay>,
-    result: Option<(CapturedFrame, Option<CaptureOutcome>)>,
+    /// 第三项是蒙层里的圆角档位（0-100），确认时随结果一起带出来，供产物裁圆角用。
+    result: Option<(CapturedFrame, Option<CaptureOutcome>, u32)>,
     finished: bool,
 }
 
@@ -335,9 +336,9 @@ fn write_png(path: &Path, frame: &CapturedFrame) -> Result<usize, String> {
 /// 把蒙层结果映射成退出码，并按需落盘 / 写剪贴板。
 fn finish(
     options: &CaptureOnceOptions,
-    result: Option<(CapturedFrame, Option<CaptureOutcome>)>,
+    result: Option<(CapturedFrame, Option<CaptureOutcome>, u32)>,
 ) -> i32 {
-    let Some((snapshot, outcome)) = result else {
+    let Some((snapshot, outcome, corner_level)) = result else {
         error!("capture-overlay 没有取得蒙层结果（窗口可能被系统提前销毁）");
         return EXIT_FAILED;
     };
@@ -370,10 +371,13 @@ fn finish(
         warn!("capture-overlay 收到了不支持一次性模式的结果: {outcome:?}");
         return EXIT_FAILED;
     };
-    let Some(cropped) = crop(snapshot, rect) else {
+    let Some(mut cropped) = crop(snapshot, rect) else {
         error!(?rect, "capture-overlay 裁剪选区失败");
         return EXIT_FAILED;
     };
+    // 蒙层里的圆角预览是按 `capture_corner_radius` 画的，产物必须同样裁一次，
+    // 否则一次性模式（.node / 脚本 / 外部集成）拿到的永远是不带圆角的原始裁剪。
+    rustpin_core::apply_corner_radius_mask(&mut cropped, corner_level.min(100) * 2);
 
     if let Some(path) = options.output.clone() {
         match write_png(&path, &cropped) {
