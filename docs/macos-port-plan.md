@@ -139,3 +139,58 @@ cd examples/electron && node scripts/build-native.mjs --arch x64 --app && npm st
 **仍待处理**：`Cargo.toml` 的依赖裁剪（`ort`、MediaFoundation 相关依赖在 macOS 上仍会被编译，
 只是不链接进运行路径）留到 mac 编译门通过之后再做——那需要给 `config` / `overlay` 里的
 `OcrConfig` 类型加条件编译，在没有编译器的前提下改动风险高于收益。
+
+## 9. 本机验证记录（Intel Mac / macOS 12.7.6 / rustc 1.101.0，2026-12-30）
+
+第 8 节的能力表改动此前只在 Linux 云主机上盲写（云主机缺 `libpipewire`/`libclang`，`cargo check` 跑不动），
+这一轮在真机 Intel Mac（x86_64、Xcode 完整）上补齐了编译、测试与运行验证。
+
+**编译与测试**
+
+- `cargo check -p rustpin-app`：通过。26 条 `dead_code` 警告全部是 macOS 下被能力表摘掉的
+  `pin` / `record` 分支（`set_pins_topmost_suspended`、`render_record_annot_transparent`、
+  `SaveDialogTopmostGuard` 等），无编译错误，能力表方案本身成立。
+- `cargo test -p rustpin-core -p rustpin-platform`：全通过。
+- `cargo test -p rustpin-app`：56 条全通过，但修掉两个真问题（见下）。
+
+**修掉的两个问题（两者都不是「mac 专属」，Windows/Linux 同样踩得到）**
+
+1. `pin::PinSaveDialogGuard::try_acquire` 同一线程锁重入死锁。原实现
+   `set.insert(id).then_some(Self(id))`：`bool::then_some` 是急求值，重复登记时那个临时守卫会
+   在 `MutexGuard` 仍存活时被析构，而它的 `Drop` 又要拿同一把 `std::sync::Mutex` ——
+   单线程跑 `pin::tests::save_dialog_guards_deduplicate_pin_and_refcount_topmost_suspend`
+   直接挂死在 0% CPU（mac 上卡了 15 分钟才靠 `sample` 抓到栈）。改为先在块内登记、释放锁，
+   再构造守卫。
+2. `config::toolbar::tests::record_and_demo_toolbars_normalize_and_reorder` 的期望值写死了
+   `DEFAULT_DEMO_TOOLBAR_ORDER.len() - 1`，没把能力表过滤算进去（macOS 下演示工具栏里的 `pin`
+   会被强制隐藏），改为按能力表计算期望数量。
+
+另执行 `cargo fmt --all`，修掉 `capture_once.rs` / `rustpin-capture/src/lib.rs` /
+`rustpin-napi/src/lib.rs` / `record_ui/hud/state.rs` 的既有 fmt 偏差（`cargo fmt --all -- --check`
+此前在三平台上都红，卡住 Windows 的 exe 打包 job）。
+
+**运行验证（真机）**
+
+- `cargo build --profile node-release -p rustpin-napi` 通过，产出
+  `target/node-release/librustpin_napi.dylib`（696 KB，`Mach-O 64-bit x86_64`）；改名为
+  `rustpin-darwin-x64.node` 后被 Node v22 正常 `require`，19 个导出齐全。
+- 抓屏实测（`CGPreflightScreenCaptureAccess` 返回 `true` 的环境）：`displays()` 报
+  1440×900 / `dpi 192` / `scaleFactor 2`；`captureDisplay(0)` 199 ms、`captureRegion(100,100,400,300)`
+  9 ms、`savePng` 落盘正确、`captureDisplayAsync` 64 ms。
+- `captureNativeOverlay()` 在 mac 上按预期拒绝：「captureNativeOverlay 只在 Windows 上可用」。
+- 托盘主程序启动正常（`RustPin ready in system tray hotkey=F1`）；`--capture-overlay --copy`
+  成功呈现蒙层（`overlay windows presented monitors=1`）。启动通知在 mac 上失败（`notify` 空实现，
+  与第 6 节记录一致）。
+
+**新发现，待决策**
+
+- **抓屏尺寸是逻辑像素（point）不是物理像素**：Retina 屏 `scaleFactor = 2`，但 `captureDisplay`
+  返回 1440×900。当前 `rustpin-capture` 的 `enumerate` 也按 point 报宽高、`dpi = scale * 96`，
+  内部自洽（框选坐标 → 帧坐标 1:1），所以本轮「框选 + 标注 + 复制/保存」可用；但与 Windows
+  「帧=物理像素」的语义不一致，跨端共用蒙层/坐标代码时要显式换算。要么在 `rustpin-capture`
+  统一成物理像素（mac 侧按 `scale_factor` 放大帧），要么把 `PhysicalRect` 的语义文档化。
+- **CJK 断行缺少分词模型**：为省体积把 `icu_segmenter` 换成
+  `new_for_non_complex_scripts`（`patches/parley_engine/src/analysis.rs`），运行时对中文/日文
+  持续打印 `ICU4X data error: No segmentation model for complex script: Chinese/Japanese`，
+  中文标注文本的换行退化为逐字断行、且日志被刷屏。若要恢复，需用 `new_auto` 并接受约 3 MB
+  词典体积；若接受现状，至少要给这条 ICU 报错降噪（或在校验里断言不刷日志）。
