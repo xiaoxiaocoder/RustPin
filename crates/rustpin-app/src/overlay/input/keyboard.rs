@@ -6,7 +6,9 @@ use rustpin_platform::{
 };
 
 use crate::canvas::ToolKind;
-use crate::config::{current_system_shortcuts, matches_system_key, matches_system_mouse};
+use crate::config::{
+    current_system_shortcuts, matches_system_key, matches_system_mouse, ShortcutKey,
+};
 use crate::session::{CaptureOutcome, ToolbarMenu};
 
 use super::super::{set_cursor_pos, OverlayEffects, OverlayKey, OverlayShared};
@@ -72,19 +74,32 @@ impl OverlayShared {
         let Some(core) = &mut self.core else {
             return false;
         };
+        // `--allow-keys` 白名单：命中了但没被放行的系统快捷键一律吞掉（返回 true 表示已消费，
+        // 不会再下传给内置键，也不会透传到蒙层下面的窗口）。
+        let allow = core.session.key_allow;
+        let ok = |key: ShortcutKey| allow.allows(key);
         if hit(&sc.undo) {
+            if !ok(ShortcutKey::Undo) {
+                return true;
+            }
             if core.session.canvas.undo() {
                 self.mark_dirty();
             }
             return true;
         }
         if hit(&sc.redo) {
+            if !ok(ShortcutKey::Redo) {
+                return true;
+            }
             if core.session.canvas.redo() {
                 self.mark_dirty();
             }
             return true;
         }
         if hit(&sc.copy) {
+            if !ok(ShortcutKey::Copy) {
+                return true;
+            }
             if core.session.ocr_overlay.is_ready() {
                 self.copy_ocr_overlay_text();
             } else if let Some(outcome) = core.session.confirm_copy_text() {
@@ -93,12 +108,18 @@ impl OverlayShared {
             return true;
         }
         if hit(&sc.save) {
+            if !ok(ShortcutKey::Save) {
+                return true;
+            }
             if let Some(outcome) = core.session.confirm_save() {
                 self.finish(outcome);
             }
             return true;
         }
         if hit(&sc.pin) {
+            if !ok(ShortcutKey::Pin) {
+                return true;
+            }
             if core.session.ocr_overlay.mode == crate::session::OcrOverlayMode::Translated
                 && !core.session.ocr_overlay.selection.is_empty()
             {
@@ -110,6 +131,9 @@ impl OverlayShared {
             return true;
         }
         if hit(&sc.select_all) {
+            if !ok(ShortcutKey::SelectAll) {
+                return true;
+            }
             if core.session.ocr_overlay.is_ready() {
                 core.session.ocr_overlay.select_all();
                 self.mark_dirty();
@@ -125,18 +149,27 @@ impl OverlayShared {
             return true;
         }
         if hit(&sc.toggle_snap) {
+            if !ok(ShortcutKey::Snap) {
+                return true;
+            }
             if core.session.toggle_snap_mode() {
                 self.mark_dirty();
             }
             return true;
         }
         if hit(&sc.repeat_selection) {
+            if !ok(ShortcutKey::SelectAll) {
+                return true;
+            }
             if let Some(outcome) = core.session.repeat_last_selection() {
                 self.finish(outcome);
             }
             return true;
         }
         if hit(&sc.restore_selection) {
+            if !ok(ShortcutKey::SelectAll) {
+                return true;
+            }
             if core.session.restore_last_selection().is_some() {
                 if let Some(outcome) = core.session.finish_quick_copy_if_ready() {
                     self.finish(outcome);
@@ -148,33 +181,51 @@ impl OverlayShared {
             return true;
         }
         if hit(&sc.ruler) {
+            if !ok(ShortcutKey::Ruler) {
+                return true;
+            }
             core.session.toggle_ruler();
             self.mark_dirty();
             return true;
         }
         if hit(&sc.copy_color) {
+            if !ok(ShortcutKey::Color) {
+                return true;
+            }
             if let Some(outcome) = core.session.confirm_copy_color() {
                 self.finish(outcome);
             }
             return true;
         }
         if hit(&sc.translate) {
+            if !ok(ShortcutKey::Translate) {
+                return true;
+            }
             self.toggle_inline_ocr_translate();
             return true;
         }
         if hit(&sc.long_screenshot) {
+            if !ok(ShortcutKey::LongScreenshot) {
+                return true;
+            }
             if let Some(outcome) = core.session.confirm_long_screenshot() {
                 self.finish(outcome);
             }
             return true;
         }
         if hit(&sc.record_selection) {
+            if !ok(ShortcutKey::Record) {
+                return true;
+            }
             if let Some(outcome) = core.session.confirm_record_screen() {
                 self.finish(outcome);
             }
             return true;
         }
         if core.session.demo_canvas_mode && hit(&sc.toggle_whiteboard) {
+            if !ok(ShortcutKey::Whiteboard) {
+                return true;
+            }
             core.session.toggle_whiteboard();
             self.mark_dirty();
             return true;
@@ -536,6 +587,14 @@ impl OverlayShared {
             return self.take_effects();
         };
 
+        // `--allow-keys` 白名单：不在名单里的内置快捷键直接吞掉（不执行，也不透传给下层窗口）。
+        // 上面的调色板 / 尺寸编辑 / 文字输入 / pin 视口分支已提前返回，打字输入不受影响。
+        if let Some(semantic) = builtin_shortcut_key(key, ctrl_down) {
+            if !core.session.key_allow.allows(semantic) {
+                return self.take_effects();
+            }
+        }
+
         match key {
             OverlayKey::Escape => {
                 if core.session.ocr_overlay.is_active() {
@@ -661,6 +720,38 @@ impl OverlayShared {
 }
 
 /// 判断字符是否为截图蒙层触发「查看历史记录」的逗号/句号键（同时兼容中英文标点）。
+/// 把蒙层内置按键归一到 `--allow-keys` 的语义键，供白名单统一判定。
+///
+/// 返回 `None` 表示这个键不受白名单约束（没有对应的内置动作，或者由系统快捷键层处理）。
+fn builtin_shortcut_key(key: OverlayKey, ctrl: bool) -> Option<ShortcutKey> {
+    match key {
+        OverlayKey::Escape => Some(ShortcutKey::Esc),
+        // 回车是「确认并复制」，按宿主口径与「复制」同义。
+        OverlayKey::Return => Some(ShortcutKey::Copy),
+        OverlayKey::Char(ch) if ctrl => match ch.to_ascii_lowercase() {
+            'c' => Some(ShortcutKey::Copy),
+            'z' => Some(ShortcutKey::Undo),
+            'y' => Some(ShortcutKey::Redo),
+            'a' => Some(ShortcutKey::SelectAll),
+            // Ctrl+V 只在文字/尺寸编辑上下文生效（那些分支在守卫之前已返回），这里没有独立动作。
+            's' => Some(ShortcutKey::Save),
+            _ => None,
+        },
+        OverlayKey::Char(ch) if is_history_shortcut_char(ch) => Some(ShortcutKey::History),
+        OverlayKey::Char(ch) if matches!(ch.to_ascii_lowercase(), 'w' | 'a' | 's' | 'd') => {
+            Some(ShortcutKey::Nudge)
+        }
+        OverlayKey::Char(_) => Some(ShortcutKey::Tools),
+        OverlayKey::Left | OverlayKey::Right | OverlayKey::Up | OverlayKey::Down => {
+            Some(ShortcutKey::Nudge)
+        }
+        // Shift 单键切换颜色格式；`Tab` / `F2` / `Home` / `End` / `PageUp` / `PageDown` 走系统
+        // 快捷键层，白名单在那一边已经拦过，这里不用重复。
+        OverlayKey::Shift => Some(ShortcutKey::Color),
+        _ => None,
+    }
+}
+
 pub(super) fn is_history_shortcut_char(ch: char) -> bool {
     matches!(ch, ',' | '，' | '.' | '。' | '．')
 }

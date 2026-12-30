@@ -325,6 +325,7 @@ impl CaptureSession {
             scale,
             &label,
             true,
+            self.show_refresh_badge,
             self.capture_corner_radius,
         )?;
         let to_global =
@@ -374,6 +375,7 @@ impl CaptureSession {
             scale,
             &label,
             true,
+            self.show_refresh_badge,
             self.capture_corner_radius,
         )?;
         let anchor = top.corner_rect?;

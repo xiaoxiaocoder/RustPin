@@ -470,6 +470,191 @@ pub fn matches_system_mouse(
         && parsed.trigger == HotKeyTrigger::Mouse(button)
 }
 
+/// 蒙层内置快捷键的**语义键名**，用于 `--allow-keys` 白名单（一次性截图模式传参）。
+///
+/// 用语义而不是物理键：同一个语义可能对应多个物理键（例如「复制」同时接受 `Ctrl+C`
+/// 与 `Enter`），白名单只需要表达「这类操作放不放行」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShortcutKey {
+    /// Esc：取消框选 / 逐层关闭弹层。白名单下**始终放行**，避免把蒙层锁死。
+    Esc,
+    /// 复制：`Ctrl+C` 与 `Enter`（确认并复制）。
+    Copy,
+    Undo,
+    Redo,
+    Save,
+    Pin,
+    SelectAll,
+    Snap,
+    Ruler,
+    Translate,
+    LongScreenshot,
+    Record,
+    Whiteboard,
+    Color,
+    History,
+    Nudge,
+    Tools,
+}
+
+impl ShortcutKey {
+    /// 全部语义键，用于 `--allow-keys` 告警里列出可用键名。
+    pub const ALL: [Self; 17] = [
+        Self::Esc,
+        Self::Copy,
+        Self::Undo,
+        Self::Redo,
+        Self::Save,
+        Self::Pin,
+        Self::SelectAll,
+        Self::Snap,
+        Self::Ruler,
+        Self::Translate,
+        Self::LongScreenshot,
+        Self::Record,
+        Self::Whiteboard,
+        Self::Color,
+        Self::History,
+        Self::Nudge,
+        Self::Tools,
+    ];
+
+    /// 语义键名的 CLI 写法（与 `--allow-keys` 的取值一致）。
+    pub const fn cli_name(self) -> &'static str {
+        match self {
+            Self::Esc => "esc",
+            Self::Copy => "copy",
+            Self::Undo => "undo",
+            Self::Redo => "redo",
+            Self::Save => "save",
+            Self::Pin => "pin",
+            Self::SelectAll => "select-all",
+            Self::Snap => "snap",
+            Self::Ruler => "ruler",
+            Self::Translate => "translate",
+            Self::LongScreenshot => "long-screenshot",
+            Self::Record => "record",
+            Self::Whiteboard => "whiteboard",
+            Self::Color => "color",
+            Self::History => "history",
+            Self::Nudge => "nudge",
+            Self::Tools => "tools",
+        }
+    }
+
+    /// 位掩码位序号（配合 [`KeyAllowList`] 做零分配的判定）。
+    const fn bit(self) -> u32 {
+        1 << (self as u32)
+    }
+
+    /// 解析单个 CLI 键名；`enter` / `return` / `confirm` 与 `copy` 同义（回车即确认并复制）。
+    pub fn from_cli_name(name: &str) -> Option<Self> {
+        let normalized = name.trim().to_ascii_lowercase().replace('_', "-");
+        Some(match normalized.as_str() {
+            "esc" | "escape" => Self::Esc,
+            "copy" | "confirm" | "enter" | "return" => Self::Copy,
+            "undo" => Self::Undo,
+            "redo" => Self::Redo,
+            "save" => Self::Save,
+            "pin" => Self::Pin,
+            "select-all" => Self::SelectAll,
+            "snap" => Self::Snap,
+            "ruler" => Self::Ruler,
+            "translate" => Self::Translate,
+            "long-screenshot" => Self::LongScreenshot,
+            "record" => Self::Record,
+            "whiteboard" => Self::Whiteboard,
+            "color" => Self::Color,
+            "history" => Self::History,
+            "nudge" => Self::Nudge,
+            "tools" => Self::Tools,
+            _ => return None,
+        })
+    }
+}
+
+/// `--allow-keys` 白名单：未列出的语义快捷键在蒙层里一律吞掉（不执行，也不透传给下层窗口）。
+///
+/// 白名单而不是黑名单：黑名单永远会漏键，而宿主集成场景更希望「只留少数几个」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyAllowList {
+    /// `true` 表示不限制（默认行为，等价于不传 `--allow-keys`）。
+    all: bool,
+    mask: u32,
+}
+
+impl Default for KeyAllowList {
+    fn default() -> Self {
+        Self::all()
+    }
+}
+
+impl KeyAllowList {
+    /// 不限制任何键（不传 `--allow-keys` 时的默认行为）。
+    pub const fn all() -> Self {
+        Self {
+            all: true,
+            mask: u32::MAX,
+        }
+    }
+
+    /// 一个键都不放行；Esc 仍按 [`Self::allows`] 的约定始终可用。
+    pub const fn none() -> Self {
+        Self {
+            all: false,
+            mask: 0,
+        }
+    }
+
+    pub const fn is_all(self) -> bool {
+        self.all
+    }
+
+    /// 该语义键是否放行。Esc 始终放行（否则传了白名单就再也退不出蒙层）。
+    pub fn allows(self, key: ShortcutKey) -> bool {
+        self.all || key == ShortcutKey::Esc || (self.mask & key.bit()) != 0
+    }
+
+    /// 解析逗号分隔的键名；`all` 表示不限制，空白取值也按不限制处理。
+    ///
+    /// 返回 `(白名单, 未知键名)`，未知键名交给调用方告警后忽略。
+    pub fn parse(raw: &str) -> (Self, Vec<String>) {
+        let mut list = Self::none();
+        let mut unknown = Vec::new();
+        let mut any = false;
+        for part in raw.split(',') {
+            let name = part.trim();
+            if name.is_empty() {
+                continue;
+            }
+            if name.eq_ignore_ascii_case("all") {
+                return (Self::all(), unknown);
+            }
+            any = true;
+            match ShortcutKey::from_cli_name(name) {
+                Some(key) => list.mask |= key.bit(),
+                None => unknown.push(name.to_string()),
+            }
+        }
+        if !any {
+            return (Self::all(), unknown);
+        }
+        (list, unknown)
+    }
+
+    /// 合并多次 `--allow-keys`：任一侧为「不限制」则整体不限制。
+    pub fn merge(self, other: Self) -> Self {
+        if self.all || other.all {
+            Self::all()
+        } else {
+            Self {
+                all: false,
+                mask: self.mask | other.mask,
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

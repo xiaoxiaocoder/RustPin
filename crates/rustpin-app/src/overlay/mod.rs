@@ -79,6 +79,10 @@ pub struct OverlayEffects {
 /// 截图蒙层启动偏好与初始状态配置。
 pub struct OverlayOptions {
     pub show_shortcut_guide: bool,
+    /// 顶部徽标条是否显示「实时刷新」按钮（`--no-refresh` 时为 `false`）。
+    pub show_refresh_badge: bool,
+    /// 内置快捷键白名单（`--allow-keys`）；默认不限制，桌面常驻模式永远不限制。
+    pub key_allow: crate::config::KeyAllowList,
     pub default_window_snap: bool,
     pub quick_copy_mode: bool,
     pub record_select_mode: bool,
@@ -119,6 +123,9 @@ impl ActiveOverlay {
             options.default_window_snap,
             options.last_selection,
         );
+        // 两个运行时开关只在本次会话内生效，不改写用户配置。
+        session.show_refresh_badge = options.show_refresh_badge;
+        session.key_allow = options.key_allow;
         session.quick_copy_mode = options.quick_copy_mode;
         session.record_select_mode = options.record_select_mode;
         session.apply_annotation_prefs(&options.annotation_prefs);

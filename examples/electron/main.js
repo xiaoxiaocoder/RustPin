@@ -491,6 +491,9 @@ ipcMain.handle('rustpin:capture-native-overlay', async (_event, options = {}) =>
     // 蒙层里的快捷键引导在宿主集成场景默认隐藏；传 hideShortcutGuide: false
     // 才回到「跟随桌面版配置」。.node 只做显式传参：true 补 --no-guide，未传则跟随 config。
     hideShortcutGuide: options.hideShortcutGuide !== false,
+    // 内置快捷键白名单与刷新按钮显隐只做显式透传：不传就不限制 / 保持显示。
+    allowKeys: Array.isArray(options.allowKeys) ? options.allowKeys : undefined,
+    hideRefreshBadge: options.hideRefreshBadge === true,
     timeoutMs: options.timeoutMs,
   });
 

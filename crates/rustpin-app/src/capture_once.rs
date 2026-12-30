@@ -3,10 +3,20 @@
 //!
 //! ```text
 //! rustpin.exe --capture-overlay --output C:\Temp\shot.png [--copy] [--no-snap] [--no-guide] [--hide-tools ocr,pin]
+//!              [--allow-keys esc,copy] [--no-refresh]
 //! ```
 //!
 //! `--no-guide` 强制隐藏蒙层里的快捷键引导，忽略用户配置；不传时沿用 `config.toml` 的
 //! `show_shortcut_guide`。
+//!
+//! `--allow-keys <key,key>` 是内置快捷键的**白名单**（语义键名：`esc` / `copy` / `undo` /
+//! `redo` / `save` / `pin` / `select-all` / `snap` / `ruler` / `translate` / `long-screenshot` /
+//! `record` / `whiteboard` / `color` / `history` / `nudge` / `tools`，`copy` 同时覆盖 `Ctrl+C`
+//! 与 `Enter`）：列出的才生效，其余一律吞掉；传 `all` 或不传等于不限制。`esc` 始终可用，
+//! 避免退不出蒙层。
+//! `--no-refresh` 隐藏顶部徽标条里的「实时刷新」按钮（不画、不命中）。
+//!
+//! 这三个开关都只作用于本次会话，既不读也不写用户配置，Windows / macOS / Linux 行为一致。
 //!
 //! 退出码：`0` 已写出 PNG；`2` 用户取消；`3` 失败；`5` 只取了颜色（没有图片）。
 //!
@@ -26,7 +36,7 @@ use rustpin_platform::{
 };
 use tracing::{error, info, warn};
 
-use crate::config::{self, AppConfig, ToolbarKind};
+use crate::config::{self, AppConfig, KeyAllowList, ShortcutKey, ToolbarKind};
 use crate::overlay::{ActiveOverlay, OverlayOptions};
 use crate::session::CaptureOutcome;
 use crate::settings_ui;
@@ -59,6 +69,10 @@ pub struct CaptureOnceOptions {
     pub hide_tools: Vec<String>,
     /// 蒙层快捷键引导：`None` 跟随用户配置，`Some(false)` 由 `--no-guide` 强制关闭。
     pub show_shortcut_guide: Option<bool>,
+    /// 内置快捷键白名单：`None` 不限制（默认），`--allow-keys` 只放行列出的语义键。
+    pub key_allow: Option<KeyAllowList>,
+    /// 顶部「实时刷新」按钮：默认显示，`--no-refresh` 隐藏。
+    pub show_refresh_badge: bool,
 }
 
 impl Default for CaptureOnceOptions {
@@ -69,6 +83,8 @@ impl Default for CaptureOnceOptions {
             snap_windows: true,
             hide_tools: Vec::new(),
             show_shortcut_guide: None,
+            key_allow: None,
+            show_refresh_badge: true,
         }
     }
 }
@@ -89,6 +105,29 @@ where
             "--copy" => options.copy = true,
             "--no-snap" => options.snap_windows = false,
             "--no-guide" => options.show_shortcut_guide = Some(false),
+            "--no-refresh" => options.show_refresh_badge = false,
+            "--allow-keys" => {
+                // 同时支持 `--allow-keys esc,copy` 与多次 `--allow-keys esc --allow-keys copy`。
+                if let Some(raw) = args.next() {
+                    let (parsed, unknown) = KeyAllowList::parse(&raw);
+                    if !unknown.is_empty() {
+                        let available: Vec<&str> =
+                            ShortcutKey::ALL.iter().map(|key| key.cli_name()).collect();
+                        warn!(
+                            keys = ?unknown,
+                            available = ?available,
+                            "--allow-keys 忽略未知的快捷键名"
+                        );
+                    }
+                    if parsed.is_all() {
+                        info!("--allow-keys 取值 all 或为空，按「不限制快捷键」处理");
+                    }
+                    options.key_allow = Some(match options.key_allow {
+                        Some(prev) => prev.merge(parsed),
+                        None => parsed,
+                    });
+                }
+            }
             "--hide-tools" => {
                 // 同时支持 `--hide-tools ocr,pin` 与多次 `--hide-tools ocr --hide-tools pin`。
                 if let Some(raw) = args.next() {
@@ -268,6 +307,8 @@ fn start_overlay(config: &AppConfig, options: &CaptureOnceOptions) -> Result<Act
             show_shortcut_guide: options
                 .show_shortcut_guide
                 .unwrap_or(config.show_shortcut_guide),
+            show_refresh_badge: options.show_refresh_badge,
+            key_allow: options.key_allow.unwrap_or_default(),
             default_window_snap: options.snap_windows && config.default_window_snap,
             quick_copy_mode: false,
             record_select_mode: false,
@@ -454,6 +495,86 @@ mod tests {
         ])
         .expect("should detect capture-overlay mode");
         assert_eq!(forced_off.show_shortcut_guide, Some(false));
+    }
+
+    #[test]
+    fn allow_keys_whitelists_only_listed_semantics() {
+        let default = parse(&["rustpin.exe", "--capture-overlay", "--output", "shot.png"])
+            .expect("should detect capture-overlay mode");
+        assert!(
+            default.key_allow.unwrap_or_default().is_all(),
+            "不传 --allow-keys 不应限制任何快捷键"
+        );
+
+        let options = parse(&[
+            "rustpin.exe",
+            "--capture-overlay",
+            "--output",
+            "shot.png",
+            "--allow-keys",
+            "esc,copy",
+            "--allow-keys",
+            "unknown-key",
+        ])
+        .expect("should detect capture-overlay mode");
+        let allow = options.key_allow.expect("--allow-keys 应写入白名单");
+        assert!(allow.allows(config::ShortcutKey::Esc));
+        assert!(allow.allows(config::ShortcutKey::Copy));
+        assert!(!allow.allows(config::ShortcutKey::Undo));
+        assert!(!allow.allows(config::ShortcutKey::Tools));
+
+        // 语义键名归一：`enter` / `confirm` 与 `copy` 同义，`select_all` 写成下划线也认。
+        let normalized = parse(&[
+            "rustpin.exe",
+            "--capture-overlay",
+            "--output",
+            "shot.png",
+            "--allow-keys",
+            "enter,select_all",
+        ])
+        .expect("should detect capture-overlay mode");
+        let allow = normalized.key_allow.unwrap_or_default();
+        assert!(allow.allows(config::ShortcutKey::Copy));
+        assert!(allow.allows(config::ShortcutKey::SelectAll));
+
+        // `all` 或空白取值退回「不限制」，避免蒙层被锁死。
+        let all = parse(&[
+            "rustpin.exe",
+            "--capture-overlay",
+            "--output",
+            "shot.png",
+            "--allow-keys",
+            "all",
+        ])
+        .expect("should detect capture-overlay mode");
+        assert!(all.key_allow.unwrap_or_default().is_all());
+        let blank = parse(&[
+            "rustpin.exe",
+            "--capture-overlay",
+            "--output",
+            "shot.png",
+            "--allow-keys",
+            "  ",
+        ])
+        .expect("should detect capture-overlay mode");
+        assert!(blank.key_allow.unwrap_or_default().is_all());
+    }
+
+    #[test]
+    fn no_refresh_hides_the_refresh_badge() {
+        let shown = parse(&["rustpin.exe", "--capture-overlay", "--output", "shot.png"])
+            .expect("should detect capture-overlay mode");
+        assert!(shown.show_refresh_badge, "默认应显示实时刷新按钮");
+
+        let hidden = parse(&[
+            "rustpin.exe",
+            "--capture-overlay",
+            "--output",
+            "shot.png",
+            "--no-refresh",
+        ])
+        .expect("should detect capture-overlay mode");
+        assert!(!hidden.show_refresh_badge, "--no-refresh 应隐藏按钮");
     }
 
     #[test]

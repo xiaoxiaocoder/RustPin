@@ -38,6 +38,7 @@ pub(crate) fn compute_top_badge_layout(
     scale: f32,
     label: &str,
     with_actions: bool,
+    with_refresh: bool,
     corner_radius: u32,
 ) -> Option<TopBadgeLayout> {
     let lx = sel.x - mb.x;
@@ -61,8 +62,10 @@ pub(crate) fn compute_top_badge_layout(
     } else {
         btn_w
     };
+    // `--no-refresh` 时整个徽标条只留尺寸与圆角，刷新按钮的间距与宽度一并收掉。
+    let show_refresh = with_actions && with_refresh;
     let total_w = if with_actions {
-        pill_w + gap_x + corner_w + gap_x + btn_w
+        pill_w + gap_x + corner_w + if show_refresh { gap_x + btn_w } else { 0 }
     } else {
         pill_w
     };
@@ -75,7 +78,8 @@ pub(crate) fn compute_top_badge_layout(
     let size_rect = PhysicalRect::new(start_x, pill_y, pill_w as u32, pill_h as u32);
     let (corner_rect, refresh_rect) = if with_actions {
         let cx = start_x + pill_w + gap_x;
-        let rx = cx + corner_w + gap_x;
+        let refresh = show_refresh
+            .then(|| PhysicalRect::new(cx + corner_w + gap_x, pill_y, btn_w as u32, pill_h as u32));
         (
             Some(PhysicalRect::new(
                 cx,
@@ -83,7 +87,7 @@ pub(crate) fn compute_top_badge_layout(
                 corner_w as u32,
                 pill_h as u32,
             )),
-            Some(PhysicalRect::new(rx, pill_y, btn_w as u32, pill_h as u32)),
+            refresh,
         )
     } else {
         (None, None)
@@ -152,6 +156,7 @@ pub(in crate::render) fn collect_region_frame_bounds(
     with_handles: bool,
     show_pill: bool,
     with_actions: bool,
+    with_refresh: bool,
     corner_radius: u32,
     popover_open: bool,
     show_refresh_tooltip: bool,
@@ -248,9 +253,15 @@ pub(in crate::render) fn collect_region_frame_bounds(
     }
 
     if show_pill {
-        if let Some(layout) =
-            compute_top_badge_layout(sel, mb, scale, label, with_actions, corner_radius)
-        {
+        if let Some(layout) = compute_top_badge_layout(
+            sel,
+            mb,
+            scale,
+            label,
+            with_actions,
+            with_refresh,
+            corner_radius,
+        ) {
             let sh = (2.0 * scale).round() as i32;
             push_clamped(out, shadow_bounds(layout.size_rect, sh), mon_local);
             if let Some(cr) = layout.corner_rect {
@@ -385,6 +396,7 @@ pub(in crate::render) fn draw_region_frame(
     hovered_top_btn: Option<TopBadgeButton>,
     show_pill: bool,
     with_actions: bool,
+    with_refresh: bool,
     corner_radius: u32,
     popover_open: bool,
     refresh_held: bool,
@@ -468,9 +480,15 @@ pub(in crate::render) fn draw_region_frame(
     }
 
     if show_pill {
-        if let Some(layout) =
-            compute_top_badge_layout(sel, mb, scale, label, with_actions, corner_radius)
-        {
+        if let Some(layout) = compute_top_badge_layout(
+            sel,
+            mb,
+            scale,
+            label,
+            with_actions,
+            with_refresh,
+            corner_radius,
+        ) {
             let radius = 6.0 * scale;
             let sh = (2.0 * scale).round() as i32;
             let size_hi = with_handles && hovered_top_btn == Some(TopBadgeButton::Size);

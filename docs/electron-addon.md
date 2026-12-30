@@ -189,6 +189,25 @@ await rustpin.captureNativeOverlayAsync({ appPath, output, hideTools: [] });
 默认策略落在宿主层：示例 `main.js` 默认按 `hideShortcutGuide: true` 调起（宿主集成里默认不显示这条引导），
 宿主想跟随桌面版配置就显式传 `false`；`rustpin.exe` 直接运行不受影响。
 
+`--allow-keys <key,key>` 是**内置快捷键白名单**：只有列出的语义快捷键生效，其余一律吞掉
+（不执行，也不透传给蒙层下面的窗口）。语义键名而不是物理键，因为同一个语义可能对应多个键：
+
+| 键名 | 覆盖的按键 |
+| --- | --- |
+| `esc` | Esc（取消框选 / 逐层关闭弹层；**始终可用**，即使没写进白名单） |
+| `copy` | `Ctrl+C` **与** `Enter`（确认并复制） |
+| `undo` / `redo` / `save` / `pin` / `select-all` / `snap` / `ruler` / `translate` / `long-screenshot` / `record` / `whiteboard` / `color` | 对应的 `SystemShortcuts` 配置项（`select-all` 同时放行“恢复/重复上次选区”） |
+| `history` | `,` / `.` / `，` / `。` 打开历史 |
+| `nudge` | 方向键与 `W` / `S` / `A` / `D` 像素微调 |
+| `tools` | 数字与符号切换工具 |
+
+不传或传 `all` 表示不限制（默认行为）；多次 `--allow-keys` 会合并，其中出现 `all` 即整体不限制。
+未知键名打一条告警后忽略。调色板输入、尺寸编辑、文字标注、折线绘制、贴图视口滚动等**上下文输入不受影响**。
+N-API 侧对应 `allowKeys: ['esc', 'copy']`；`examples/electron/main.js` 只做显式透传（不传就不限制）。
+
+`--no-refresh` 隐藏选区顶部徽标条里的「实时刷新」按钮（按住持续抓屏预览）：不画、不参与命中测试，
+徽标条宽度自动收缩为「尺寸 + 圆角」。N-API 侧对应 `hideRefreshBadge: true`，不传保持显示。
+
 | 退出码 | 含义 | `NativeOverlayResult` |
 | --- | --- | --- |
 | `0` | 已写出 PNG | `path` / `width` / `height` 有值 |

@@ -319,6 +319,11 @@ pub struct NativeOverlayOptions {
     pub timeout_ms: Option<u32>,
     /// 是否隐藏蒙层里的快捷键引导；不传时跟随用户配置，`true` 会补 `--no-guide`。
     pub hide_shortcut_guide: Option<bool>,
+    /// 内置快捷键白名单（语义键名，如 `['esc','copy']`）；不传或传 `['all']` 表示不限制，
+    /// 不在名单里的快捷键在蒙层里一律吞掉。`copy` 同时覆盖 `Ctrl+C` 与 `Enter`。
+    pub allow_keys: Option<Vec<String>>,
+    /// 是否隐藏顶部徽标条里的「实时刷新」按钮；`true` 会补 `--no-refresh`。
+    pub hide_refresh_badge: Option<bool>,
 }
 
 /// `captureNativeOverlay` 的结果。
@@ -423,6 +428,20 @@ fn run_native_overlay(options: &NativeOverlayOptions) -> Result<NativeOverlayRes
     }
     if options.hide_shortcut_guide.unwrap_or(false) {
         command.arg("--no-guide");
+    }
+    if options.hide_refresh_badge.unwrap_or(false) {
+        command.arg("--no-refresh");
+    }
+    // 内置快捷键白名单：语义键名逗号拼接成单个参数，避免被拆成多个 token。
+    if let Some(allow) = options.allow_keys.as_ref() {
+        let keys: Vec<&str> = allow
+            .iter()
+            .map(|key| key.trim())
+            .filter(|key| !key.is_empty())
+            .collect();
+        if !keys.is_empty() {
+            command.arg("--allow-keys").arg(keys.join(","));
+        }
     }
     // 工具栏按钮黑名单：逗号拼接成单个参数，避免命令行被拆成多个 token。
     if let Some(hide_tools) = options.hide_tools.as_ref() {

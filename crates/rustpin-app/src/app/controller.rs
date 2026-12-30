@@ -503,6 +503,9 @@ impl AppController {
             snap_rects,
             OverlayOptions {
                 show_shortcut_guide: self.config.show_shortcut_guide && !demo_canvas_mode,
+                // 桌面常驻模式不受一次性模式的两个运行时开关影响，保持原行为。
+                show_refresh_badge: true,
+                key_allow: crate::config::KeyAllowList::all(),
                 default_window_snap: self.config.default_window_snap,
                 quick_copy_mode,
                 record_select_mode,
@@ -584,6 +587,8 @@ impl AppController {
             Vec::new(),
             OverlayOptions {
                 show_shortcut_guide: false,
+                show_refresh_badge: true,
+                key_allow: crate::config::KeyAllowList::all(),
                 default_window_snap: true,
                 quick_copy_mode: false,
                 record_select_mode: false,

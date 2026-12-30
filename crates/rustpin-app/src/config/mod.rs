@@ -18,7 +18,7 @@ pub use migrate::DataDirSwitchOutcome;
 pub use shortcuts::{
     current_system_shortcuts, find_shortcut_conflict, matches_system_key, matches_system_mouse,
     reset_global_shortcuts, reset_system_shortcuts, set_shortcut_value, shortcut_meta,
-    sync_runtime_system_shortcuts, SystemShortcuts,
+    sync_runtime_system_shortcuts, KeyAllowList, ShortcutKey, SystemShortcuts,
 };
 pub use toolbar::{
     current_demo_toolbar_visible_actions, current_record_toolbar_visible_slots,

@@ -152,6 +152,26 @@ await window.rustpin.captureNativeOverlay({ hideShortcutGuide: false });
 `.node` 本身只做显式传参：不传则跟随用户配置，传 `true` 补 `--no-guide`，
 传 `false` 一个参数也不加；这条默认策略落在宿主层，`rustpin.exe` 直接运行时行为不变。
 
+只想留极少几个按键时用 `allowKeys`（**白名单**，未列出的快捷键在蒙层里一律吞掉）：
+
+```js
+// 只保留 Esc 与复制（Ctrl+C 和 Enter 都算「复制」）
+await window.rustpin.captureNativeOverlay({ allowKeys: ['esc', 'copy'] });
+// 等价 CLI：rustpin.exe --capture-overlay --output shot.png --allow-keys esc,copy
+```
+
+可用键：`esc` `copy` `undo` `redo` `save` `pin` `select-all` `snap` `ruler` `translate`
+`long-screenshot` `record` `whiteboard` `color` `history` `nudge` `tools`；
+不传或传 `['all']` 表示不限制。`esc` 始终可用（避免退不出蒙层），
+调色板 / 尺寸编辑 / 文字标注这类输入不受影响。未知键名只告警不失败。
+
+顶部徽标条里的「实时刷新」（按住持续抓屏预览）可以用 `hideRefreshBadge: true` 隐藏，
+不传则保持显示；对应 CLI `--no-refresh`：
+
+```js
+await window.rustpin.captureNativeOverlay({ hideRefreshBadge: true });
+```
+
 退出码：`0` 成功、`2` 取消、`3` 失败、`5` 只取色。详见 `docs/electron-addon.md`。
 
 ### 为什么不要等子进程退出再恢复主窗口

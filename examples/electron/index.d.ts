@@ -107,6 +107,22 @@ export interface NativeOverlayOptions {
    * 本示例工程（`main.js`）默认按 `true` 调起，宿主想跟随用户配置时显式传 `false`。
    */
   hideShortcutGuide?: boolean;
+  /**
+   * 内置快捷键白名单（语义键名），不在名单里的快捷键在蒙层里一律吞掉（不执行、也不透传）。
+   *
+   * 可用键：`esc` `copy` `undo` `redo` `save` `pin` `select-all` `snap` `ruler`
+   * `translate` `long-screenshot` `record` `whiteboard` `color` `history` `nudge` `tools`。
+   * 其中 `copy` 同时覆盖 `Ctrl+C` 与 `Enter`（确认并复制）；`esc` 始终可用。
+   *
+   * 不传或传 `['all']` 表示不限制（默认）；对应 `rustpin.exe --allow-keys esc,copy`。
+   * 上下文输入（调色板、尺寸编辑、文字标注）不受白名单影响。
+   */
+  allowKeys?: string[];
+  /**
+   * 是否隐藏顶部徽标条里的「实时刷新」按钮（按住持续抓屏预览），对应 `--no-refresh`。
+   * 不传时保持显示。
+   */
+  hideRefreshBadge?: boolean;
   /** 等待框选结束的最长毫秒数，默认 10 分钟。 */
   timeoutMs?: number;
 }

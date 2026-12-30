@@ -25,6 +25,10 @@ pub struct CaptureSession {
     pub snap_windows: Vec<SnapWindow>,
     pub snap_window_only: bool,
     pub show_guide_enabled: bool,
+    /// 顶部 `[尺寸] [圆角] [↻]` 徽标条是否显示「实时刷新」按钮（一次性模式的 `--no-refresh` 关闭）。
+    pub show_refresh_badge: bool,
+    /// 内置快捷键白名单（一次性模式的 `--allow-keys`）；默认不限制，桌面常驻模式永远不限制。
+    pub key_allow: crate::config::KeyAllowList,
     pub show_ruler: bool,
     /// 一键框选直拷模式（默认 F4 触发）：框选/点选完区域立即复制到剪贴板并关闭，不弹出任何工具栏。
     pub quick_copy_mode: bool,
@@ -91,6 +95,8 @@ impl CaptureSession {
             snap_windows,
             snap_window_only: false,
             show_guide_enabled: true,
+            show_refresh_badge: true,
+            key_allow: crate::config::KeyAllowList::default(),
             show_ruler: false,
             quick_copy_mode: false,
             record_select_mode: false,

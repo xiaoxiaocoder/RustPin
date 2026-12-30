@@ -256,6 +256,7 @@ pub fn render_monitor(
                 .filter(|_| show_pill && with_handles),
             show_pill,
             with_actions,
+            with_actions && session.show_refresh_badge,
             session.capture_corner_radius,
             with_actions && session.corner_radius_popover_open,
             with_actions && session.refresh_held,
