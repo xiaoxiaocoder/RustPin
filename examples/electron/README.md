@@ -134,16 +134,23 @@ await window.rustpin.captureNativeOverlay({ hideTools: ['ocr', 'pin'] });
 界面上的「截图时隐藏当前窗口」勾选（默认勾选）对应 `hideMainWindow`：勾上时先藏宿主窗口再调起蒙层，
 否则宿主会把自己的窗口拍进去；这个开关只影响宿主，不传给 N-API。
 
-蒙层里的快捷键引导（Esc 取消 / Enter 确认那栏）默认跟随用户在桌面版里的设置
-（设置中心 → 系统 →「截图时显示快捷键引导」，落盘为 `config.toml` 的 `show_shortcut_guide`）。
-宿主想强制关掉就传 `hideShortcutGuide: true`（等价 CLI 加 `--no-guide`）：
+蒙层里的快捷键引导（Esc 取消 / Enter 确认那栏）在宿主集成场景默认隐藏：
+本示例工程（`main.js`）默认按 `hideShortcutGuide: true` 调起（等价 CLI 加 `--no-guide`），
+不再跟随桌面版用户在 `config.toml` 里的 `show_shortcut_guide`。
+
+宿主想恢复「跟随桌面版配置」就显式传 `hideShortcutGuide: false`：
 
 ```js
-await window.rustpin.captureNativeOverlay({ hideShortcutGuide: true });
+// 默认（示例工程）：隐藏引导
+await window.rustpin.captureNativeOverlay({});
 // 等价 CLI：rustpin.exe --capture-overlay --output shot.png --no-guide
+
+// 想跟随用户在桌面版的设置：显式关掉这个默认
+await window.rustpin.captureNativeOverlay({ hideShortcutGuide: false });
 ```
 
-不传则完全不动用户配置。
+`.node` 本身只做显式传参：不传则跟随用户配置，传 `true` 补 `--no-guide`，
+传 `false` 一个参数也不加；这条默认策略落在宿主层，`rustpin.exe` 直接运行时行为不变。
 
 退出码：`0` 成功、`2` 取消、`3` 失败、`5` 只取色。详见 `docs/electron-addon.md`。
 

@@ -488,8 +488,9 @@ ipcMain.handle('rustpin:capture-native-overlay', async (_event, options = {}) =>
     copy: options.copy === true,
     snapWindows: options.snapWindows !== false,
     hideTools: normalizeHideTools(options.hideTools),
-    // 宿主想强制关掉蒙层里的快捷键引导时传 true；不传则跟随用户在桌面版里的设置。
-    hideShortcutGuide: options.hideShortcutGuide === true,
+    // 蒙层里的快捷键引导在宿主集成场景默认隐藏；传 hideShortcutGuide: false
+    // 才回到「跟随桌面版配置」。.node 只做显式传参：true 补 --no-guide，未传则跟随 config。
+    hideShortcutGuide: options.hideShortcutGuide !== false,
     timeoutMs: options.timeoutMs,
   });
 

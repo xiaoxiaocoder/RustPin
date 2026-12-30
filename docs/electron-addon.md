@@ -184,7 +184,10 @@ await rustpin.captureNativeOverlayAsync({ appPath, output, hideTools: [] });
 
 `--no-guide` 是蒙层里那条快捷键引导（Esc 取消 / Enter 确认那栏）的按次开关：不传就跟随用户配置
 `config.toml` 的 `show_shortcut_guide`（桌面版设置中心 → 系统 →「截图时显示快捷键引导」），
-传了则强制隐藏。N-API 侧对应 `hideShortcutGuide: true`，示例 `main.js` 只在显式传 `true` 时才补这个参数。
+传了则强制隐藏。N-API 侧对应 `hideShortcutGuide: true`。
+
+默认策略落在宿主层：示例 `main.js` 默认按 `hideShortcutGuide: true` 调起（宿主集成里默认不显示这条引导），
+宿主想跟随桌面版配置就显式传 `false`；`rustpin.exe` 直接运行不受影响。
 
 | 退出码 | 含义 | `NativeOverlayResult` |
 | --- | --- | --- |

@@ -104,6 +104,7 @@ export interface NativeOverlayOptions {
    *
    * 不传（`undefined`）时跟随用户在桌面版里的设置（`config.toml` 的 `show_shortcut_guide`）；
    * 传 `true` 会强制隐藏，忽略用户配置（对应 `rustpin.exe --no-guide`）。
+   * 本示例工程（`main.js`）默认按 `true` 调起，宿主想跟随用户配置时显式传 `false`。
    */
   hideShortcutGuide?: boolean;
   /** 等待框选结束的最长毫秒数，默认 10 分钟。 */
