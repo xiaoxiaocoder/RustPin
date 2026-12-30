@@ -173,7 +173,7 @@ cd examples/electron && node scripts/build-native.mjs --arch x64 --app && npm st
 
 - `cargo build --profile node-release -p rustpin-napi` 通过，产出
   `target/node-release/librustpin_napi.dylib`（696 KB，`Mach-O 64-bit x86_64`）；改名为
-  `rustpin-darwin-x64.node` 后被 Node v22 正常 `require`，19 个导出齐全。
+  `rustpin-darwin-x64.node` 后被 Node v22 正常 `require`，18 个导出齐全。
 - 抓屏实测（`CGPreflightScreenCaptureAccess` 返回 `true` 的环境）：`displays()` 报
   1440×900 / `dpi 192` / `scaleFactor 2`；`captureDisplay(0)` 199 ms、`captureRegion(100,100,400,300)`
   9 ms、`savePng` 落盘正确、`captureDisplayAsync` 64 ms。
