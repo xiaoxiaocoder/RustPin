@@ -21,7 +21,8 @@ use std::time::Duration;
 use rustpin_capture::capture_desktop;
 use rustpin_core::{CapturedFrame, PhysicalRect};
 use rustpin_platform::{
-    enumerate_monitors, enumerate_visible_windows, write_image_to_clipboard, write_text_to_clipboard,
+    enumerate_monitors, enumerate_visible_windows, write_image_to_clipboard,
+    write_text_to_clipboard,
 };
 use tracing::{error, info, warn};
 
@@ -91,9 +92,11 @@ where
             "--hide-tools" => {
                 // 同时支持 `--hide-tools ocr,pin` 与多次 `--hide-tools ocr --hide-tools pin`。
                 if let Some(raw) = args.next() {
-                    options
-                        .hide_tools
-                        .extend(raw.split(',').map(|part| part.trim().to_string()).filter(|k| !k.is_empty()));
+                    options.hide_tools.extend(
+                        raw.split(',')
+                            .map(|part| part.trim().to_string())
+                            .filter(|k| !k.is_empty()),
+                    );
                 }
             }
             _ => {}
@@ -330,7 +333,10 @@ fn write_png(path: &Path, frame: &CapturedFrame) -> Result<usize, String> {
 }
 
 /// 把蒙层结果映射成退出码，并按需落盘 / 写剪贴板。
-fn finish(options: &CaptureOnceOptions, result: Option<(CapturedFrame, Option<CaptureOutcome>)>) -> i32 {
+fn finish(
+    options: &CaptureOnceOptions,
+    result: Option<(CapturedFrame, Option<CaptureOutcome>)>,
+) -> i32 {
     let Some((snapshot, outcome)) = result else {
         error!("capture-overlay 没有取得蒙层结果（窗口可能被系统提前销毁）");
         return EXIT_FAILED;

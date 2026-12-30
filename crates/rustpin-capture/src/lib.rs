@@ -19,9 +19,7 @@ use tracing::{debug, warn};
 use xcap::Monitor;
 
 pub use backends::BackendCapabilities;
-pub use desktop::{
-    capabilities, capture_all, capture_display, capture_window, enumerate_displays,
-};
+pub use desktop::{capabilities, capture_all, capture_display, capture_window, enumerate_displays};
 pub use error::CaptureError;
 
 #[cfg(target_os = "windows")]

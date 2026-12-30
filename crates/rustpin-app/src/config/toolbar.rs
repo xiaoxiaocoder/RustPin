@@ -743,7 +743,13 @@ mod tests {
             &default_demo_toolbar_order(),
             &["whiteboard".into()],
         );
-        assert_eq!(demo_vis.len(), DEFAULT_DEMO_TOOLBAR_ORDER.len() - 1);
+        // 期望值要把平台能力算进去：macOS 下 `pin` 属于不支持键，会被强制隐藏。
+        let demo_expected = DEFAULT_DEMO_TOOLBAR_ORDER
+            .iter()
+            .filter(|k| **k != "whiteboard")
+            .filter(|k| !crate::capabilities::is_unsupported_toolbar_key(k))
+            .count();
+        assert_eq!(demo_vis.len(), demo_expected);
         assert!(!demo_vis.contains(&ToolbarAction::ToggleWhiteboard));
     }
 }

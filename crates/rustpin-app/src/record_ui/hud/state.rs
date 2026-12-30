@@ -375,10 +375,10 @@ mod win_raw_input {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
-        GetMessageW, PostQuitMessage, RegisterClassW,
-        GWLP_USERDATA, HWND_MESSAGE, MSG, RI_KEY_BREAK, RI_KEY_E0, RI_MOUSE_LEFT_BUTTON_DOWN,
-        RI_MOUSE_MIDDLE_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_DOWN, WINDOW_EX_STYLE, WINDOW_STYLE,
-        WM_CLOSE, WM_DESTROY, WM_INPUT, WNDCLASSW,
+        GetMessageW, PostQuitMessage, RegisterClassW, GWLP_USERDATA, HWND_MESSAGE, MSG,
+        RI_KEY_BREAK, RI_KEY_E0, RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_MIDDLE_BUTTON_DOWN,
+        RI_MOUSE_RIGHT_BUTTON_DOWN, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_DESTROY, WM_INPUT,
+        WNDCLASSW,
     };
 
     use super::{ClickButton, InputHudShared};

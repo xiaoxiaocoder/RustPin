@@ -299,7 +299,6 @@ pub fn capture_window_async(id: i64) -> AsyncTask<CaptureTask> {
     })
 }
 
-
 /* ------------------------------------------------ 调起原生框选蒙层（Windows） */
 
 /// `captureNativeOverlay` 的参数。
@@ -437,9 +436,9 @@ fn run_native_overlay(options: &NativeOverlayOptions) -> Result<NativeOverlayRes
         }
     }
 
-    let mut child = command.spawn().map_err(|err| {
-        Error::from_reason(format!("启动 {} 失败：{err}", app.display()))
-    })?;
+    let mut child = command
+        .spawn()
+        .map_err(|err| Error::from_reason(format!("启动 {} 失败：{err}", app.display())))?;
 
     let timeout = Duration::from_millis(
         options
