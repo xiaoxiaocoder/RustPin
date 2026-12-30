@@ -123,11 +123,13 @@ impl CapturedFrame {
     }
 
     /// 把 BGRA 转换为 RGBA 覆盖写入 `out`，复用调用方缓冲区。
+    ///
+    /// `clippy::chunks_exact_to_as_chunks` 建议换成 `as_chunks`，但后者要求 Rust 1.88，
+    /// 而 Electron/Win7 用的 `.node` 需要用 1.77.2 工具链构建，这里显式豁免。
+    #[allow(clippy::chunks_exact_to_as_chunks)]
     pub fn write_rgba8_into(&self, out: &mut Vec<u8>) {
         out.clear();
         out.reserve(self.bgra.len());
-        // 这里刻意使用 `chunks_exact` 而非 `as_chunks`：后者要求 Rust 1.88，
-        // 而 Electron/Win7 用的 `.node` 需要用 1.77.2 工具链构建。
         for pixel in self.bgra.chunks_exact(4) {
             out.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
         }
