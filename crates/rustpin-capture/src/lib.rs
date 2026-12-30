@@ -7,6 +7,8 @@
 //!   （零 DWM 阻塞、仅回读选区子纹理、静止帧自动跳过），不可用或设备丢失时自动回落常驻 DIB GDI；
 //!   非 Windows 平台使用 `xcap` 缓存显示器句柄采集。
 
+pub mod backends;
+pub mod desktop;
 pub mod error;
 #[cfg(target_os = "windows")]
 mod region;
@@ -16,6 +18,8 @@ use tracing::{debug, warn};
 #[cfg(not(target_os = "windows"))]
 use xcap::Monitor;
 
+pub use backends::BackendCapabilities;
+pub use desktop::{capabilities, capture_all, capture_display, capture_window, enumerate_displays};
 pub use error::CaptureError;
 
 #[cfg(target_os = "windows")]
@@ -321,8 +325,10 @@ fn intersect_rect(a: PhysicalRect, b: PhysicalRect) -> Option<PhysicalRect> {
 }
 
 /// 批量将 RGBA 字节流转换为 BGRA 并写入目标缓冲区（要求等长）。
-#[cfg(not(target_os = "windows"))]
-fn copy_rgba_to_bgra(src: &[u8], dst: &mut [u8]) {
+///
+/// Windows 侧本来只由 GDI 回落路径使用，`.node` 的 `capture_window`（走 xcap）也需要，
+/// 因此不再按平台裁剪可见性。
+pub(crate) fn copy_rgba_to_bgra(src: &[u8], dst: &mut [u8]) {
     for (s, d) in src
         .as_chunks::<4>()
         .0

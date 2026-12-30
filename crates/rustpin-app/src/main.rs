@@ -2,6 +2,8 @@
 
 mod app;
 mod canvas;
+mod capabilities;
+mod capture_once;
 mod config;
 mod feedback;
 mod history;
@@ -21,6 +23,9 @@ mod theme;
 mod translate_ui;
 mod updater;
 mod widgets;
+// `win_long` 只包装 Win32 的 `*WindowLongPtrW` 兼容层，非 Windows 目标不参与编译。
+#[cfg(windows)]
+mod win_long;
 
 use app::{bus as controller_bus, events as app_events};
 use feedback::{countdown, floating_ui, record_result, toast};
@@ -107,6 +112,13 @@ fn acquire_single_instance(wait_for_handoff: bool) -> Result<SingleInstance, Pla
 fn main() {
     logging::init_logging();
     enable_per_monitor_v2();
+
+    // 一次性截图模式（`--capture-overlay`）必须早于单实例锁/托盘/热键：外部程序可能只想临时借一下蒙层。
+    if let Some(options) = capture_once::parse_args(std::env::args()) {
+        let code = capture_once::run(options);
+        info!(exit_code = code, "capture-overlay finished");
+        std::process::exit(code);
+    }
 
     let launch_args = LaunchArgs::parse(std::env::args().skip(1));
 

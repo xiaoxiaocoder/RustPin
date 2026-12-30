@@ -8,8 +8,8 @@ license.workspace = true
 rustpin-core.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-
-[target.'cfg(not(windows))'.dependencies]
+# `.node` 的取景接口（desktop.rs）三个平台都走 xcap：枚举显示器、按窗口抓内容都靠它。
+# 应用自身的采集主路径仍是 Windows 的 DXGI/GDI 与 Linux/macOS 的 xcap 直采。
 xcap = "0.9"
 
 [target.'cfg(windows)'.dependencies]

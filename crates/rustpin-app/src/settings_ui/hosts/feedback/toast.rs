@@ -71,15 +71,17 @@ fn ensure_toast_window() -> Option<ToastCard> {
 #[cfg(target_os = "windows")]
 fn style_toast_hwnd(win: &slint::Window) -> Option<HWND> {
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-        WS_EX_TOPMOST,
+        GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     };
+
+    // 32 位目标没有 `*WindowLongPtrW`，统一走兼容封装（见 `crate::win_long`）。
+    use crate::win_long::{get_window_long_ptr, set_window_long_ptr};
     let hwnd = HWND(native_hwnd(win)? as *mut _);
     unsafe {
-        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let ex = get_window_long_ptr(hwnd, GWL_EXSTYLE);
         let want = ex | (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST).0 as isize;
         if want != ex {
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want);
+            set_window_long_ptr(hwnd, GWL_EXSTYLE, want);
         }
     }
     Some(hwnd)

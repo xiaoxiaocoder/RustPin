@@ -360,6 +360,8 @@ mod win_raw_input {
 
     use rustpin_core::PhysicalPoint;
     use tracing::warn;
+    // 32 位目标没有 `*WindowLongPtrW`，统一走兼容封装（见 `crate::win_long`）。
+    use crate::win_long::{get_window_long_ptr, set_window_long_ptr};
     use windows::core::{w, PCWSTR};
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -373,10 +375,10 @@ mod win_raw_input {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
-        GetMessageW, GetWindowLongPtrW, PostQuitMessage, RegisterClassW, SetWindowLongPtrW,
-        GWLP_USERDATA, HWND_MESSAGE, MSG, RI_KEY_BREAK, RI_KEY_E0, RI_MOUSE_LEFT_BUTTON_DOWN,
-        RI_MOUSE_MIDDLE_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_DOWN, WINDOW_EX_STYLE, WINDOW_STYLE,
-        WM_CLOSE, WM_DESTROY, WM_INPUT, WNDCLASSW,
+        GetMessageW, PostQuitMessage, RegisterClassW, GWLP_USERDATA, HWND_MESSAGE, MSG,
+        RI_KEY_BREAK, RI_KEY_E0, RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_MIDDLE_BUTTON_DOWN,
+        RI_MOUSE_RIGHT_BUTTON_DOWN, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_DESTROY, WM_INPUT,
+        WNDCLASSW,
     };
 
     use super::{ClickButton, InputHudShared};
@@ -433,7 +435,7 @@ mod win_raw_input {
 
         let shared_ptr = Arc::into_raw(shared);
         unsafe {
-            let _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, shared_ptr as isize);
+            let _ = set_window_long_ptr(hwnd, GWLP_USERDATA, shared_ptr as isize);
         }
 
         let devices = [
@@ -495,7 +497,7 @@ mod win_raw_input {
     ) -> LRESULT {
         match msg {
             WM_INPUT => {
-                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const InputHudShared;
+                let ptr = get_window_long_ptr(hwnd, GWLP_USERDATA) as *const InputHudShared;
                 if !ptr.is_null() {
                     let shared = &*ptr;
                     if shared.is_enabled() {
@@ -509,7 +511,7 @@ mod win_raw_input {
                 LRESULT(0)
             }
             WM_DESTROY => {
-                let _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                let _ = set_window_long_ptr(hwnd, GWLP_USERDATA, 0);
                 PostQuitMessage(0);
                 LRESULT(0)
             }

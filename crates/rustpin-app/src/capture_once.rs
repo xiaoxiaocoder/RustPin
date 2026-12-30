@@ -1,0 +1,465 @@
+//! 一次性截图模式：让外部程序（如 Electron 的 `.node` 模块、脚本、其他应用）直接调起
+//! 原生框选蒙层，选好并标注后把 PNG 写到指定路径，然后退出。
+//!
+//! ```text
+//! rustpin.exe --capture-overlay --output C:\Temp\shot.png [--copy] [--no-snap] [--no-guide] [--hide-tools ocr,pin]
+//! ```
+//!
+//! `--no-guide` 强制隐藏蒙层里的快捷键引导，忽略用户配置；不传时沿用 `config.toml` 的
+//! `show_shortcut_guide`。
+//!
+//! 退出码：`0` 已写出 PNG；`2` 用户取消；`3` 失败；`5` 只取了颜色（没有图片）。
+//!
+//! 与常驻模式的区别：不抢单实例锁、不建托盘图标、不注册全局热键、不改写用户配置，
+//! 只用配置文件里的主题、标注样式、工具栏顺序与上次选区作为初始偏好。
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
+
+use rustpin_capture::capture_desktop;
+use rustpin_core::{CapturedFrame, PhysicalRect};
+use rustpin_platform::{
+    enumerate_monitors, enumerate_visible_windows, write_image_to_clipboard,
+    write_text_to_clipboard,
+};
+use tracing::{error, info, warn};
+
+use crate::config::{self, AppConfig, ToolbarKind};
+use crate::overlay::{ActiveOverlay, OverlayOptions};
+use crate::session::CaptureOutcome;
+use crate::settings_ui;
+use crate::text::engine as text_engine;
+use crate::theme;
+
+pub const EXIT_OK: i32 = 0;
+pub const EXIT_CANCELLED: i32 = 2;
+pub const EXIT_FAILED: i32 = 3;
+pub const EXIT_COLOR_ONLY: i32 = 5;
+
+const MODE_FLAG: &str = "--capture-overlay";
+
+/// 隐藏按钮名里允许使用的几个口语化别名，其余一律按 `config::TOOLBAR_SLOTS` 的稳定键名解析。
+const HIDE_TOOL_ALIASES: [(&str, &str); 3] = [
+    ("ocr", "copy_text"),
+    ("long", "long_screenshot"),
+    ("record", "record_screen"),
+];
+
+#[derive(Debug, Clone)]
+pub struct CaptureOnceOptions {
+    /// PNG 落盘路径；不传则只在 `--copy` 时写剪贴板。
+    pub output: Option<PathBuf>,
+    /// 额外把结果写入剪贴板。
+    pub copy: bool,
+    /// 是否启用窗口吸附（默认开启，`--no-snap` 关闭）。
+    pub snap_windows: bool,
+    /// 需要从截图工具栏隐藏的按钮键（黑名单，键名见 [`config::TOOLBAR_SLOTS`]）。
+    pub hide_tools: Vec<String>,
+    /// 蒙层快捷键引导：`None` 跟随用户配置，`Some(false)` 由 `--no-guide` 强制关闭。
+    pub show_shortcut_guide: Option<bool>,
+}
+
+impl Default for CaptureOnceOptions {
+    fn default() -> Self {
+        Self {
+            output: None,
+            copy: false,
+            snap_windows: true,
+            hide_tools: Vec::new(),
+            show_shortcut_guide: None,
+        }
+    }
+}
+
+/// 从命令行里识别一次性截图模式；不是这个模式就返回 `None`，继续走常驻托盘逻辑。
+pub fn parse_args<I>(args: I) -> Option<CaptureOnceOptions>
+where
+    I: IntoIterator<Item = String>,
+{
+    let mut args = args.into_iter().skip(1);
+    let mut found = false;
+    let mut options = CaptureOnceOptions::default();
+
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            MODE_FLAG => found = true,
+            "--output" => options.output = args.next().map(PathBuf::from),
+            "--copy" => options.copy = true,
+            "--no-snap" => options.snap_windows = false,
+            "--no-guide" => options.show_shortcut_guide = Some(false),
+            "--hide-tools" => {
+                // 同时支持 `--hide-tools ocr,pin` 与多次 `--hide-tools ocr --hide-tools pin`。
+                if let Some(raw) = args.next() {
+                    options.hide_tools.extend(
+                        raw.split(',')
+                            .map(|part| part.trim().to_string())
+                            .filter(|k| !k.is_empty()),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    found.then_some(options)
+}
+
+/// 跑完一次框选，返回进程退出码。
+pub fn run(options: CaptureOnceOptions) -> i32 {
+    if options.output.is_none() && !options.copy {
+        error!("capture-overlay 需要 --output <path> 或 --copy 之一，否则没有任何产出");
+        return EXIT_FAILED;
+    }
+
+    // Slint 上下文必须先于任何窗口宿主动作在主线程建立（蒙层窗口在 Slint 线程上创建）。
+    if let Err(err) = settings_ui::init_on_main_thread() {
+        error!("capture-overlay Slint 运行时初始化失败: {err}");
+        return EXIT_FAILED;
+    }
+
+    let config = AppConfig::load();
+    apply_runtime_preferences(&config, &options.hide_tools);
+
+    // 字体索引预热与抓屏并行，避免把首帧等待时间叠加到字体扫描上。
+    std::thread::spawn(text_engine::prewarm);
+
+    let overlay = match start_overlay(&config, &options) {
+        Ok(overlay) => overlay,
+        Err(code) => return code,
+    };
+
+    let state = Rc::new(RefCell::new(OnceState {
+        overlay: Some(overlay),
+        result: None,
+        finished: false,
+    }));
+
+    // 蒙层结束时（确认 / 取消）在 Slint 线程上取结果并退出事件循环。
+    let timer = slint::Timer::default();
+    {
+        let state = Rc::clone(&state);
+        timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(30),
+            move || {
+                let mut slot = state.borrow_mut();
+                if slot.finished {
+                    return;
+                }
+                let Some(overlay) = slot.overlay.as_ref() else {
+                    return;
+                };
+                if !overlay.is_finished() {
+                    return;
+                }
+                slot.finished = true;
+                if let Some(overlay) = slot.overlay.take() {
+                    let (snapshot, outcome, _prefs, _corner) = overlay.take_result();
+                    slot.result = Some((snapshot, outcome));
+                }
+                settings_ui::quit_event_loop();
+            },
+        );
+    }
+
+    let loop_res = settings_ui::run_event_loop();
+    timer.stop();
+    if let Err(err) = loop_res {
+        error!("capture-overlay Slint 事件循环异常: {err}");
+    }
+
+    let result = state.borrow_mut().result.take();
+    finish(&options, result)
+}
+
+struct OnceState {
+    overlay: Option<ActiveOverlay>,
+    result: Option<(CapturedFrame, Option<CaptureOutcome>)>,
+    finished: bool,
+}
+
+/// 把 CLI 黑名单并入截图工具栏的运行时快照（只影响本进程，不写回用户配置）。
+fn apply_runtime_preferences(config: &AppConfig, cli_hidden: &[String]) {
+    theme::apply_appearance(
+        &config.theme_mode,
+        &config.theme_accent,
+        &config.theme_surface,
+        config.toolbar_scale,
+        &config.toolbar_radius_style,
+        config.toolbar_opacity,
+    );
+
+    let hidden = merged_hidden_tools(&config.toolbar_hidden, cli_hidden);
+    config::sync_runtime_toolbar_layouts(
+        &config.toolbar_order,
+        &hidden,
+        &config.record_toolbar_order,
+        &config.record_toolbar_hidden,
+        &config.demo_toolbar_order,
+        &config.demo_toolbar_hidden,
+    );
+}
+
+/// 归一化「配置文件隐藏项 + CLI 隐藏项」：未知键忽略并告警，末了仍走一次官方归一化。
+fn merged_hidden_tools(config_hidden: &[String], cli_hidden: &[String]) -> Vec<String> {
+    let order = config::default_toolbar_order();
+    let mut hidden = config::normalize_toolbar_hidden(config_hidden, &order);
+
+    for raw in cli_hidden {
+        let name = raw.trim();
+        if name.is_empty() {
+            continue;
+        }
+        match resolve_tool_key(name) {
+            Some(key) => {
+                if !hidden.iter().any(|existing| existing == key) {
+                    hidden.push(key.to_string());
+                }
+            }
+            None => warn!(tool = name, "capture-overlay 忽略未知的隐藏工具名"),
+        }
+    }
+
+    config::normalize_toolbar_hidden(&hidden, &order)
+}
+
+/// 把 CLI 里的按钮名解析成 `TOOLBAR_SLOTS` 的稳定键名（先查别名，再查原始键）。
+fn resolve_tool_key(name: &str) -> Option<&'static str> {
+    if let Some((_, key)) = HIDE_TOOL_ALIASES.iter().find(|(alias, _)| *alias == name) {
+        return Some(*key);
+    }
+    config::toolbar_slot_meta_for(ToolbarKind::Screenshot, name).map(|meta| meta.key)
+}
+
+/// 冻结桌面并打开蒙层。
+fn start_overlay(config: &AppConfig, options: &CaptureOnceOptions) -> Result<ActiveOverlay, i32> {
+    let monitors = match enumerate_monitors() {
+        Ok(monitors) if !monitors.is_empty() => monitors,
+        Ok(_) => {
+            error!("capture-overlay 没有找到任何显示器");
+            return Err(EXIT_FAILED);
+        }
+        Err(err) => {
+            error!("capture-overlay 枚举显示器失败: {err}");
+            return Err(EXIT_FAILED);
+        }
+    };
+    let snapshot = match capture_desktop(&monitors) {
+        Ok(frame) => frame,
+        Err(err) => {
+            error!("capture-overlay 抓取桌面失败: {err}");
+            return Err(EXIT_FAILED);
+        }
+    };
+    let snap_windows = if options.snap_windows {
+        enumerate_visible_windows(snapshot.bounds)
+    } else {
+        Vec::new()
+    };
+
+    ActiveOverlay::start(
+        monitors,
+        snapshot,
+        snap_windows,
+        OverlayOptions {
+            show_shortcut_guide: options
+                .show_shortcut_guide
+                .unwrap_or(config.show_shortcut_guide),
+            default_window_snap: options.snap_windows && config.default_window_snap,
+            quick_copy_mode: false,
+            record_select_mode: false,
+            demo_canvas_mode: false,
+            last_selection: config.last_selection,
+            initial_selection: None,
+            initial_corner_radius: u32::from(config.pin_corner_radius.min(100)),
+            annotation_prefs: config.annotation.clone(),
+            pin_viewport: None,
+            ocr_config: config.to_ocr_config(),
+            translate_config: config.to_translation_config(),
+        },
+    )
+    .map_err(|err| {
+        error!("capture-overlay 打开蒙层失败: {err}");
+        EXIT_FAILED
+    })
+}
+
+fn outcome_rect(outcome: &CaptureOutcome) -> Option<PhysicalRect> {
+    match outcome {
+        CaptureOutcome::CopyImage(rect)
+        | CaptureOutcome::SaveImage(rect)
+        | CaptureOutcome::PinImage(rect)
+        | CaptureOutcome::PinTranslatedImage(rect)
+        | CaptureOutcome::CopyText(rect)
+        | CaptureOutcome::TranslateImage(rect)
+        | CaptureOutcome::LongScreenshot(rect)
+        | CaptureOutcome::RecordScreen(rect) => Some(*rect),
+        _ => None,
+    }
+}
+
+fn crop(snapshot: CapturedFrame, rect: PhysicalRect) -> Option<CapturedFrame> {
+    if snapshot.bounds == rect {
+        Some(snapshot)
+    } else {
+        snapshot.crop_global(rect)
+    }
+}
+
+/// 先写 `.part` 再改名，避免调用方读到半个文件；返回写出的字节数。
+fn write_png(path: &Path, frame: &CapturedFrame) -> Result<usize, String> {
+    let bytes = frame.encode_png().map_err(|err| err.to_string())?;
+    if let Some(dir) = path.parent() {
+        if !dir.as_os_str().is_empty() {
+            std::fs::create_dir_all(dir).map_err(|err| err.to_string())?;
+        }
+    }
+    let mut tmp = path.to_path_buf();
+    let name = tmp
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "shot.png".to_string());
+    tmp.set_file_name(format!(".{name}.part"));
+    std::fs::write(&tmp, &bytes).map_err(|err| err.to_string())?;
+    // Windows 上 rename 不覆盖已存在的目标。
+    let _ = std::fs::remove_file(path);
+    std::fs::rename(&tmp, path).map_err(|err| {
+        let _ = std::fs::remove_file(&tmp);
+        err.to_string()
+    })?;
+    Ok(bytes.len())
+}
+
+/// 把蒙层结果映射成退出码，并按需落盘 / 写剪贴板。
+fn finish(
+    options: &CaptureOnceOptions,
+    result: Option<(CapturedFrame, Option<CaptureOutcome>)>,
+) -> i32 {
+    let Some((snapshot, outcome)) = result else {
+        error!("capture-overlay 没有取得蒙层结果（窗口可能被系统提前销毁）");
+        return EXIT_FAILED;
+    };
+    let outcome = match outcome {
+        None | Some(CaptureOutcome::Cancelled) => {
+            info!("capture-overlay 用户取消");
+            return EXIT_CANCELLED;
+        }
+        Some(outcome) => outcome,
+    };
+
+    if let CaptureOutcome::CopyColor(color) = &outcome {
+        // 只取了颜色：色值写到 `<output>.txt` 旁注文件，调用方按退出码 5 区分。
+        if let Some(path) = &options.output {
+            let side = path.with_extension("txt");
+            if let Err(err) = std::fs::write(&side, color) {
+                warn!(path = %side.display(), "capture-overlay 写色值失败: {err}");
+            }
+        }
+        if options.copy {
+            if let Err(err) = write_text_to_clipboard(color) {
+                error!("capture-overlay 写剪贴板失败: {err}");
+            }
+        }
+        info!(%color, "capture-overlay 只取了颜色");
+        return EXIT_COLOR_ONLY;
+    }
+
+    let Some(rect) = outcome_rect(&outcome) else {
+        warn!("capture-overlay 收到了不支持一次性模式的结果: {outcome:?}");
+        return EXIT_FAILED;
+    };
+    let Some(cropped) = crop(snapshot, rect) else {
+        error!(?rect, "capture-overlay 裁剪选区失败");
+        return EXIT_FAILED;
+    };
+
+    if let Some(path) = options.output.clone() {
+        match write_png(&path, &cropped) {
+            Ok(bytes) => info!(
+                path = %path.display(),
+                bytes,
+                width = cropped.width(),
+                height = cropped.height(),
+                "capture-overlay 已写出 PNG"
+            ),
+            Err(err) => {
+                error!(path = %path.display(), "capture-overlay 写 PNG 失败: {err}");
+                return EXIT_FAILED;
+            }
+        }
+    }
+    if options.copy {
+        if let Err(err) = write_image_to_clipboard(&cropped) {
+            error!("capture-overlay 写剪贴板失败: {err}");
+        }
+    }
+    EXIT_OK
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(argv: &[&str]) -> Option<CaptureOnceOptions> {
+        parse_args(argv.iter().map(|s| s.to_string()))
+    }
+
+    #[test]
+    fn ignores_non_capture_overlay_invocation() {
+        assert!(parse(&["rustpin.exe", "--auto-start"]).is_none());
+    }
+
+    #[test]
+    fn resolves_hide_tools_alias_and_ignores_unknown() {
+        let options = parse(&[
+            "rustpin.exe",
+            "--capture-overlay",
+            "--output",
+            "C:\\temp\\shot.png",
+            "--hide-tools",
+            "ocr,pin",
+            "--hide-tools",
+            "not-a-tool",
+        ])
+        .expect("should detect capture-overlay mode");
+
+        assert!(options.snap_windows);
+        let hidden = merged_hidden_tools(&[], &options.hide_tools);
+        assert!(hidden.iter().any(|k| k == "copy_text"));
+        assert!(hidden.iter().any(|k| k == "pin"));
+        assert!(!hidden.iter().any(|k| k == "not-a-tool"));
+    }
+
+    #[test]
+    fn no_guide_overrides_user_config() {
+        let follow = parse(&["rustpin.exe", "--capture-overlay", "--output", "shot.png"])
+            .expect("should detect capture-overlay mode");
+        assert_eq!(
+            follow.show_shortcut_guide, None,
+            "不传 --no-guide 应跟随配置"
+        );
+
+        let forced_off = parse(&[
+            "rustpin.exe",
+            "--capture-overlay",
+            "--output",
+            "shot.png",
+            "--no-guide",
+        ])
+        .expect("should detect capture-overlay mode");
+        assert_eq!(forced_off.show_shortcut_guide, Some(false));
+    }
+
+    #[test]
+    fn keeps_at_least_one_visible_button() {
+        let all: Vec<String> = config::default_toolbar_order();
+        let hidden = merged_hidden_tools(&[], &all);
+        let visible = config::default_toolbar_order()
+            .into_iter()
+            .filter(|k| !hidden.iter().any(|h| h == k))
+            .count();
+        assert!(visible >= 1, "工具栏至少保留 1 个按钮");
+    }
+}

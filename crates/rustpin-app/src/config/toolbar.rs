@@ -509,6 +509,9 @@ pub fn visible_toolbar_actions_for(
     norm_order
         .iter()
         .filter(|k| !norm_hidden.iter().any(|h| h == k.as_str()))
+        // 平台能力（如 macOS 不提供贴图/文字识别/翻译/长截图/录屏）优先于用户自定义，
+        // 保证按钮不渲染、不留空洞，也不会写回用户的工具栏配置。
+        .filter(|k| !crate::capabilities::is_unsupported_toolbar_key(k.as_str()))
         .filter_map(|k| toolbar_slot_meta_for(kind, k).and_then(|m| m.action))
         .collect()
 }
@@ -740,7 +743,13 @@ mod tests {
             &default_demo_toolbar_order(),
             &["whiteboard".into()],
         );
-        assert_eq!(demo_vis.len(), DEFAULT_DEMO_TOOLBAR_ORDER.len() - 1);
+        // 期望值要把平台能力算进去：macOS 下 `pin` 属于不支持键，会被强制隐藏。
+        let demo_expected = DEFAULT_DEMO_TOOLBAR_ORDER
+            .iter()
+            .filter(|k| **k != "whiteboard")
+            .filter(|k| !crate::capabilities::is_unsupported_toolbar_key(k))
+            .count();
+        assert_eq!(demo_vis.len(), demo_expected);
         assert!(!demo_vis.contains(&ToolbarAction::ToggleWhiteboard));
     }
 }

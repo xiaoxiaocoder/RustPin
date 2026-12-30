@@ -35,9 +35,11 @@ fn style_banner_hwnd(win: &slint::Window) -> Option<HWND> {
     use std::mem::size_of;
     use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-        WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+        GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
     };
+
+    // 32 位目标没有 `*WindowLongPtrW`，统一走兼容封装（见 `crate::win_long`）。
+    use crate::win_long::{get_window_long_ptr, set_window_long_ptr};
     let hwnd = HWND(native_hwnd(win)? as *mut _);
     // 禁用 DWM 开关窗淡入淡出动画并排除在屏幕捕获之外，彻底避免延迟截图最后一帧拍到倒计时胶囊。
     hollow_frame::disable_window_transitions(hwnd);
@@ -47,11 +49,11 @@ fn style_banner_hwnd(win: &slint::Window) -> Option<HWND> {
         use windows::Win32::UI::WindowsAndMessaging::{
             SetWindowPos, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
         };
-        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let ex = get_window_long_ptr(hwnd, GWL_EXSTYLE);
         let want = ex
             | (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_TRANSPARENT).0 as isize;
         if want != ex {
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want);
+            set_window_long_ptr(hwnd, GWL_EXSTYLE, want);
             frame_changed = true;
         }
         if frame_changed {
@@ -504,16 +506,18 @@ fn ensure_countdown_window() -> Option<CountdownOverlay> {
 #[cfg(target_os = "windows")]
 fn style_countdown_hwnd(win: &slint::Window) -> Option<HWND> {
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-        WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+        GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
     };
+
+    // 32 位目标没有 `*WindowLongPtrW`，统一走兼容封装（见 `crate::win_long`）。
+    use crate::win_long::{get_window_long_ptr, set_window_long_ptr};
     let hwnd = HWND(native_hwnd(win)? as *mut _);
     unsafe {
-        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let ex = get_window_long_ptr(hwnd, GWL_EXSTYLE);
         let want = ex
             | (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_TRANSPARENT).0 as isize;
         if want != ex {
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want);
+            set_window_long_ptr(hwnd, GWL_EXSTYLE, want);
         }
     }
     Some(hwnd)

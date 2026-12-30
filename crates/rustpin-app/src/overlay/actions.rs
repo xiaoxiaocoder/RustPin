@@ -72,6 +72,10 @@ impl OverlayShared {
     }
 
     pub(super) fn start_inline_ocr(&mut self) {
+        if !crate::capabilities::TEXT_RECOGNITION {
+            tracing::warn!("{}", crate::capabilities::unsupported_message("文字识别"));
+            return;
+        }
         let Some(core) = &mut self.core else {
             return;
         };
@@ -120,6 +124,10 @@ impl OverlayShared {
     }
 
     pub(super) fn start_inline_translation(&mut self) {
+        if !crate::capabilities::TRANSLATE {
+            tracing::warn!("{}", crate::capabilities::unsupported_message("翻译"));
+            return;
+        }
         let Some(core) = &mut self.core else {
             return;
         };

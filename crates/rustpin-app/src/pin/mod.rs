@@ -69,8 +69,15 @@ struct PinSaveDialogGuard(u64);
 
 impl PinSaveDialogGuard {
     fn try_acquire(id: u64) -> Option<Self> {
-        let mut set = active_pin_save_dialogs().lock().ok()?;
-        set.insert(id).then_some(Self(id))
+        // 先生成再判断会把守卫放进锁的作用域里：`then_some` 是急求值，重复登记时
+        // 那个临时守卫会立刻析构，而它的 Drop 又要拿同一把锁 —— 同一线程重入
+        // std::sync::Mutex 就是死锁（macOS 上单跑这条用例直接挂住即为此）。
+        // 所以先在块内完成登记并释放锁，再构造守卫。
+        let inserted = {
+            let mut set = active_pin_save_dialogs().lock().ok()?;
+            set.insert(id)
+        };
+        inserted.then_some(Self(id))
     }
 }
 

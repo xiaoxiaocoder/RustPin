@@ -10,6 +10,7 @@ use rustpin_platform::{
 use tracing::{error, info, warn};
 
 use super::{with_controller, with_controller_mut};
+use crate::capabilities;
 use crate::controller_bus::{self, ControllerMsg};
 use crate::history::{HistoryCategory, PreparedHistoryImage};
 use crate::session::CaptureOutcome;
@@ -164,6 +165,15 @@ fn handle_capture_outcome(
     quick_copy: bool,
     corner_radius: u32,
 ) {
+    // 平台能力兜底：即便结果是从快捷键 / 托盘 / 旧配置等路径冒出来的，也在这里拦掉。
+    if let Some(feature) = capabilities::unsupported_outcome(&outcome) {
+        let msg = capabilities::unsupported_message(feature);
+        warn!("{msg}");
+        toast::show_pill_error(msg);
+        drop_snapshot_async(snapshot);
+        return;
+    }
+
     match outcome {
         CaptureOutcome::Cancelled => {
             drop_snapshot_async(snapshot);

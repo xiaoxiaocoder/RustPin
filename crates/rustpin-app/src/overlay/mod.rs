@@ -246,6 +246,11 @@ impl ActiveOverlay {
         ok
     }
 
+    /// 蒙层会话是否已经结束（用户确认或取消）；供一次性截图模式轮询后退出事件循环。
+    pub fn is_finished(&self) -> bool {
+        self.shared.lock().map_or(true, |guard| guard.is_finished())
+    }
+
     pub fn take_result(mut self) -> (CapturedFrame, Option<CaptureOutcome>, AnnotationPrefs, u32) {
         self.closed = true;
         crate::settings_ui::close_overlay(self.id);

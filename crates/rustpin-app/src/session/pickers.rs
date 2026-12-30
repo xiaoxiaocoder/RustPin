@@ -500,22 +500,31 @@ impl CaptureSession {
     }
 
     pub fn confirm_pin(&self) -> Option<CaptureOutcome> {
+        if !crate::capabilities::PIN {
+            return None;
+        }
         let rect = self.target_rect_or_desktop();
         (!rect.is_empty()).then_some(CaptureOutcome::PinImage(rect))
     }
 
     pub fn confirm_copy_text(&self) -> Option<CaptureOutcome> {
+        if !crate::capabilities::TEXT_RECOGNITION {
+            return None;
+        }
         let rect = self.target_rect_or_desktop();
         (!rect.is_empty()).then_some(CaptureOutcome::CopyText(rect))
     }
 
     pub fn confirm_translate(&self) -> Option<CaptureOutcome> {
+        if !crate::capabilities::TRANSLATE {
+            return None;
+        }
         let rect = self.target_rect_or_desktop();
         (!rect.is_empty()).then_some(CaptureOutcome::TranslateImage(rect))
     }
 
     pub fn confirm_long_screenshot(&self) -> Option<CaptureOutcome> {
-        if self.pin_image_bounds.is_some() {
+        if !crate::capabilities::LONG_SCREENSHOT || self.pin_image_bounds.is_some() {
             return None;
         }
         let rect = self.target_rect_or_desktop();
@@ -523,7 +532,7 @@ impl CaptureSession {
     }
 
     pub fn confirm_record_screen(&self) -> Option<CaptureOutcome> {
-        if self.pin_image_bounds.is_some() {
+        if !crate::capabilities::RECORD_SCREEN || self.pin_image_bounds.is_some() {
             return None;
         }
         let rect = self.target_rect_or_desktop();
