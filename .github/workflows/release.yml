@@ -87,6 +87,7 @@ jobs:
           - **构建时间**：${BUILT_AT}
           - **对应提交**：\`${SHORT_SHA}\` ${SUBJECT}
           - **产物清单**：\`${EXE_NAME}\`、\`${EXE_NAME}.sha256\`
+          - **集成包（.node + exe）**：\`rustpin-win32-x64.zip\`、\`rustpin-win32-ia32.zip\`
 
           如需稳定版本，请下载 [Latest Release](https://github.com/${GITHUB_REPOSITORY}/releases/latest)。
           EOF
@@ -97,6 +98,7 @@ jobs:
           - **构建时间**：${BUILT_AT}
           - **对应提交**：\`${SHORT_SHA}\` ${SUBJECT}
           - **产物清单**：\`${EXE_NAME}\`、\`${EXE_NAME}.sha256\`
+          - **集成包（.node + exe）**：\`rustpin-win32-x64.zip\`、\`rustpin-win32-ia32.zip\`
           EOF
             fi
           fi
@@ -201,6 +203,210 @@ jobs:
             --repo "${GITHUB_REPOSITORY}" \
             --clobber
 
+  build-windows-native:
+    name: Build Windows native bundles (${{ needs.prepare.outputs.channel }})
+    # 与 build-windows 分开：这里只出 .node + exe 的集成包，
+    # 不跑 fmt / clippy / test 门禁，门禁红也不影响集成方拿到产物。
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+          fetch-depth: 1
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: native-bundles
+
+      - name: Add ia32 Rust target
+        run: rustup target add i686-pc-windows-msvc
+
+      - name: Build native integration bundles (x64 / ia32)
+        shell: pwsh
+        run: |
+          node examples/electron/scripts/build-native.mjs --arch x64 --app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node examples/electron/scripts/build-native.mjs --arch ia32 --app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package native integration bundles
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = "${{ needs.prepare.outputs.tag }}"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $archs = @(
+            @{ Key = 'x64';  Dir = 'artifacts/win32-x64';  Suffix = 'win32-x64-msvc'  },
+            @{ Key = 'ia32'; Dir = 'artifacts/win32-ia32'; Suffix = 'win32-ia32-msvc' }
+          )
+          foreach ($a in $archs) {
+            $nodeFile = Join-Path $a.Dir ('rustpin.' + $a.Suffix + '.node')
+            if (-not (Test-Path -LiteralPath $nodeFile)) {
+              Write-Error ('缺少 ' + $nodeFile + '：' + $a.Key + ' 的 .node 没有构建出来')
+            }
+
+            $stage = Join-Path 'dist' ('native-win32-' + $a.Key)
+            Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+            New-Item -ItemType Directory -Force -Path $stage | Out-Null
+            Copy-Item -LiteralPath $nodeFile -Destination $stage -Force
+
+            $shaFile = $nodeFile + '.sha256'
+            if (Test-Path -LiteralPath $shaFile) {
+              Copy-Item -LiteralPath $shaFile -Destination $stage -Force
+            }
+
+            $exeHint = 'rustpin.exe（与 .node 同架构，已放入本包）'
+            $exeFile = Join-Path $a.Dir 'rustpin.exe'
+            if (Test-Path -LiteralPath $exeFile) {
+              Copy-Item -LiteralPath $exeFile -Destination $stage -Force
+            } else {
+              $exeHint = '注意：本次没有构建出 ' + $a.Key + ' 的 rustpin.exe，包里只有 .node；需要蒙层截图时请自行补该架构的 exe'
+              Write-Host ('::warning::win32-' + $a.Key + ' 的 rustpin.exe 未构建，产物包只含 .node')
+            }
+
+            $readme = @(
+              ('RustPin 原生截图集成包（' + $a.Key + '，版本 ' + $tag + '）'),
+              '',
+              ('文件：rustpin.' + $a.Suffix + '.node、' + $exeHint + '、校验文件 .sha256'),
+              '',
+              '用法（Electron 主进程）：',
+              ('  const rustpin = require("./native/rustpin.' + $a.Suffix + '.node");'),
+              '  await rustpin.captureNativeOverlay({ appPath: "<本包解压目录>/rustpin.exe" });',
+              '',
+              '说明：',
+              '  - .node 为 N-API 8：Electron 22.3.24 ~ 22.3.27 与 Node 16 通用，不需要 electron-rebuild。',
+              ('  - 宿主位数必须与本包一致：' + $a.Key + ' 的 Electron/Node 只能加载 ' + $a.Key + ' 的 .node。'),
+              '  - appPath 不传时依次尝试环境变量 RUSTPIN_APP_PATH、PATH。',
+              '  - 本包不含 OCR：文字识别另需 onnxruntime.dll 与 models/ppocr/ 下的 det.onnx、rec.onnx、ppocrv6_dict.txt。'
+            )
+            Set-Content -LiteralPath (Join-Path $stage 'README.txt') -Value $readme -Encoding UTF8
+
+            $zip = Join-Path 'dist' ('rustpin-win32-' + $a.Key + '.zip')
+            Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -Force
+            $zipHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+            ($zipHash + '  ' + (Split-Path $zip -Leaf)) | Set-Content -LiteralPath ($zip + '.sha256') -Encoding ascii
+            Write-Host ('[release] 打包完成：' + (Split-Path $zip -Leaf))
+          }
+
+      - name: Upload native bundles artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustpin-native-win32
+          path: |
+            dist/rustpin-win32-x64.zip
+            dist/rustpin-win32-x64.zip.sha256
+            dist/rustpin-win32-ia32.zip
+            dist/rustpin-win32-ia32.zip.sha256
+
+      - name: Upload native bundles to draft GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release upload "${{ needs.prepare.outputs.tag }}" \
+            "dist/rustpin-win32-x64.zip" \
+            "dist/rustpin-win32-x64.zip.sha256" \
+            "dist/rustpin-win32-ia32.zip" \
+            "dist/rustpin-win32-ia32.zip.sha256" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --clobber
+
+  build-macos-native:
+    name: Build macOS native bundles (${{ needs.prepare.outputs.channel }})
+    # 只出 .node（macOS 上蒙层/OCR/录屏/长截图在能力表里就是关的），不构建 GUI 可执行文件。
+    needs: prepare
+    runs-on: macos-14
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+          fetch-depth: 1
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: native-macos
+
+      - name: Add darwin Rust targets
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Build native integration bundles (arm64 / x64)
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "12.0"
+        run: |
+          node examples/electron/scripts/build-native.mjs --arch arm64
+          node examples/electron/scripts/build-native.mjs --arch x64
+
+      - name: Package native integration bundles
+        shell: bash
+        env:
+          RELEASE_TAG_VALUE: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          rm -rf dist
+          mkdir -p dist/stage
+          for a in arm64 x64; do
+            node_file="artifacts/darwin-${a}/rustpin.darwin-${a}.node"
+            if [ ! -f "$node_file" ]; then
+              echo "::error::缺少 ${node_file}：darwin-${a} 的 .node 没有构建出来"
+              exit 1
+            fi
+            mkdir -p "dist/stage/darwin-${a}"
+            cp "$node_file" "dist/stage/darwin-${a}/"
+            if [ -f "${node_file}.sha256" ]; then
+              cp "${node_file}.sha256" "dist/stage/darwin-${a}/"
+            fi
+          done
+          cat > dist/stage/README.txt <<EOF
+          RustPin 原生截图集成包（macOS，版本 ${RELEASE_TAG_VALUE}）
+
+          文件：darwin-arm64/rustpin.darwin-arm64.node、darwin-x64/rustpin.darwin-x64.node 及各自 .sha256
+          最低系统：macOS 12（Monterey），按架构分目录，宿主位数必须与包一致。
+
+          用法（Electron 主进程）：
+            const rustpin = require("./native/rustpin.darwin-arm64.node");
+            const displays = rustpin.displays();
+            const shot = await rustpin.captureDisplay(0);
+
+          说明：
+            - .node 为 N-API 8：Electron 22.3.24 ~ 22.3.27 与 Node 16 通用，不需要 electron-rebuild。
+            - macOS 上 captureNativeOverlay / 长截图 / 录屏 / 文字识别 / 翻译均按能力表返回不支持，请用 captureDisplay / captureRegion。
+            - 抓屏需要「屏幕录制」权限，首次调用会由系统弹窗申请。
+          EOF
+          (cd dist/stage && zip -qry ../rustpin-native-darwin.zip .)
+          cd dist && shasum -a 256 rustpin-native-darwin.zip | awk '{print $1"  rustpin-native-darwin.zip"}' > rustpin-native-darwin.zip.sha256
+
+      - name: Upload native bundles artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustpin-native-darwin
+          path: |
+            dist/rustpin-native-darwin.zip
+            dist/rustpin-native-darwin.zip.sha256
+
+      - name: Upload native bundles to draft GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release upload "${{ needs.prepare.outputs.tag }}" \
+            "dist/rustpin-native-darwin.zip" \
+            "dist/rustpin-native-darwin.zip.sha256" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --clobber
+
   macos-check:
     name: macOS Check (advisory)
     needs: prepare
@@ -225,7 +431,7 @@ jobs:
 
   publish:
     name: Publish & Sync Release (${{ needs.prepare.outputs.channel }})
-    needs: [prepare, build-windows]
+    needs: [prepare, build-windows, build-windows-native, build-macos-native]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout main for latest.json
