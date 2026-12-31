@@ -26,13 +26,14 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Duration;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rustpin_capture::capture_desktop;
 use rustpin_core::{CapturedFrame, PhysicalRect};
 use rustpin_platform::{
     enumerate_monitors, enumerate_visible_windows, write_image_to_clipboard,
-    write_text_to_clipboard,
+    write_image_to_clipboard_encoded, write_text_to_clipboard,
 };
 use tracing::{error, info, warn};
 
@@ -47,6 +48,65 @@ pub const EXIT_OK: i32 = 0;
 pub const EXIT_CANCELLED: i32 = 2;
 pub const EXIT_FAILED: i32 = 3;
 pub const EXIT_COLOR_ONLY: i32 = 5;
+
+/// 临时诊断用：把一次性模式的各阶段耗时追加到 `<output>.timing.log`。
+///
+/// 每行形如 `label\tepoch_ms=...\t+...ms`，其中 epoch_ms 与宿主（Electron）日志同一墙钟，
+/// `+...ms` 是相对本次 `run()` 开始的时间。没有 `--output` 时不记录。
+struct Timing {
+    start: Instant,
+    path: Option<PathBuf>,
+}
+
+static TIMING: OnceLock<Timing> = OnceLock::new();
+
+impl Timing {
+    fn new(output: Option<&Path>) -> Self {
+        let path = output.map(|path| {
+            let mut side = path.to_path_buf();
+            let name = side
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "shot.png".to_string());
+            side.set_file_name(format!("{name}.timing.log"));
+            side
+        });
+        Self {
+            start: Instant::now(),
+            path,
+        }
+    }
+
+    fn mark(&self, label: &str) {
+        let Some(path) = &self.path else {
+            return;
+        };
+        let epoch_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_millis())
+            .unwrap_or(0);
+        let line = format!(
+            "{label}\tepoch_ms={epoch_ms}\t+{}ms\n",
+            self.start.elapsed().as_millis()
+        );
+        // 每条立刻落盘：进程退出后仍能拿到最后几条。
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            use std::io::Write as _;
+            let _ = file.write_all(line.as_bytes());
+        }
+    }
+}
+
+/// 在 `run()` 之外（例如 `main` 退出前）补记一个时间点。
+pub fn timing_mark(label: &str) {
+    if let Some(timing) = TIMING.get() {
+        timing.mark(label);
+    }
+}
 
 const MODE_FLAG: &str = "--capture-overlay";
 
@@ -147,6 +207,9 @@ where
 
 /// 跑完一次框选，返回进程退出码。
 pub fn run(options: CaptureOnceOptions) -> i32 {
+    let timing = TIMING.get_or_init(|| Timing::new(options.output.as_deref()));
+    timing.mark("run_start");
+
     if options.output.is_none() && !options.copy {
         error!("capture-overlay 需要 --output <path> 或 --copy 之一，否则没有任何产出");
         return EXIT_FAILED;
@@ -208,9 +271,12 @@ pub fn run(options: CaptureOnceOptions) -> i32 {
     if let Err(err) = loop_res {
         error!("capture-overlay Slint 事件循环异常: {err}");
     }
+    timing.mark("loop_exit");
 
     let result = state.borrow_mut().result.take();
-    finish(&options, result)
+    let code = finish(&options, timing, result);
+    timing.mark("run_return");
+    code
 }
 
 struct OnceState {
@@ -350,8 +416,8 @@ fn crop(snapshot: CapturedFrame, rect: PhysicalRect) -> Option<CapturedFrame> {
     }
 }
 
-/// 先写 `.part` 再改名，避免调用方读到半个文件；返回写出的字节数。
-fn write_png(path: &Path, frame: &CapturedFrame) -> Result<usize, String> {
+/// 先写 `.part` 再改名，避免调用方读到半个文件；返回编码好的 PNG 字节，供剪贴板复用。
+fn write_png(path: &Path, frame: &CapturedFrame) -> Result<Vec<u8>, String> {
     let bytes = frame.encode_png().map_err(|err| err.to_string())?;
     if let Some(dir) = path.parent() {
         if !dir.as_os_str().is_empty() {
@@ -371,14 +437,16 @@ fn write_png(path: &Path, frame: &CapturedFrame) -> Result<usize, String> {
         let _ = std::fs::remove_file(&tmp);
         err.to_string()
     })?;
-    Ok(bytes.len())
+    Ok(bytes)
 }
 
 /// 把蒙层结果映射成退出码，并按需落盘 / 写剪贴板。
 fn finish(
     options: &CaptureOnceOptions,
+    timing: &Timing,
     result: Option<(CapturedFrame, Option<CaptureOutcome>, u32)>,
 ) -> i32 {
+    timing.mark("finish_enter");
     let Some((snapshot, outcome, corner_level)) = result else {
         error!("capture-overlay 没有取得蒙层结果（窗口可能被系统提前销毁）");
         return EXIT_FAILED;
@@ -419,27 +487,39 @@ fn finish(
     // 蒙层里的圆角预览是按 `capture_corner_radius` 画的，产物必须同样裁一次，
     // 否则一次性模式（.node / 脚本 / 外部集成）拿到的永远是不带圆角的原始裁剪。
     rustpin_core::apply_corner_radius_mask(&mut cropped, corner_level.min(100) * 2);
+    timing.mark("crop_done");
 
+    // 同一份 PNG 字节同时用于落盘与写剪贴板：整张图只编码一次。
+    let mut png_bytes: Option<Vec<u8>> = None;
     if let Some(path) = options.output.clone() {
         match write_png(&path, &cropped) {
-            Ok(bytes) => info!(
-                path = %path.display(),
-                bytes,
-                width = cropped.width(),
-                height = cropped.height(),
-                "capture-overlay 已写出 PNG"
-            ),
+            Ok(bytes) => {
+                info!(
+                    path = %path.display(),
+                    bytes = bytes.len(),
+                    width = cropped.width(),
+                    height = cropped.height(),
+                    "capture-overlay 已写出 PNG"
+                );
+                png_bytes = Some(bytes);
+            }
             Err(err) => {
                 error!(path = %path.display(), "capture-overlay 写 PNG 失败: {err}");
                 return EXIT_FAILED;
             }
         }
     }
+    timing.mark("png_written");
     if options.copy {
-        if let Err(err) = write_image_to_clipboard(&cropped) {
+        let clipboard_res = match png_bytes.as_deref() {
+            Some(bytes) => write_image_to_clipboard_encoded(&cropped, bytes),
+            None => write_image_to_clipboard(&cropped),
+        };
+        if let Err(err) = clipboard_res {
             error!("capture-overlay 写剪贴板失败: {err}");
         }
     }
+    timing.mark("clipboard_done");
     EXIT_OK
 }
 

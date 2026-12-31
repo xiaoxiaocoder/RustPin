@@ -117,6 +117,17 @@ fn main() {
     if let Some(options) = capture_once::parse_args(std::env::args()) {
         let code = capture_once::run(options);
         info!(exit_code = code, "capture-overlay finished");
+        capture_once::timing_mark("main_exit_call");
+        // 一次性模式用完即走：跳过 DLL/CRT 卸载（本机上 Slint·D3D 的 detach 会额外吃掉近 2 秒，
+        // 且偶发以 0xC0000409 收场），直接 TerminateProcess 让进程立刻消失。
+        // PNG、剪贴板、timing 日志都已写定并落盘，此时自杀不会丢数据。
+        #[cfg(windows)]
+        {
+            use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+            unsafe {
+                let _ = TerminateProcess(GetCurrentProcess(), code as u32);
+            }
+        }
         std::process::exit(code);
     }
 
