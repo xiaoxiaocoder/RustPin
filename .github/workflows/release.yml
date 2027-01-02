@@ -87,7 +87,8 @@ jobs:
           - **构建时间**：${BUILT_AT}
           - **对应提交**：\`${SHORT_SHA}\` ${SUBJECT}
           - **产物清单**：\`${EXE_NAME}\`、\`${EXE_NAME}.sha256\`
-          - **集成包（.node + exe）**：\`rustpin-win32-x64.zip\`、\`rustpin-win32-ia32.zip\`
+          - **Windows 集成包（.node + exe）**：\`rustpin-win32-x64.zip\`、\`rustpin-win32-ia32.zip\`
+          - **macOS 集成包（.node + rustpin）**：\`rustpin-darwin-x64.zip\`、\`rustpin-darwin-arm64.zip\`、\`rustpin-native-darwin.zip\`（两架构合一）
 
           如需稳定版本，请下载 [Latest Release](https://github.com/${GITHUB_REPOSITORY}/releases/latest)。
           EOF
@@ -98,7 +99,8 @@ jobs:
           - **构建时间**：${BUILT_AT}
           - **对应提交**：\`${SHORT_SHA}\` ${SUBJECT}
           - **产物清单**：\`${EXE_NAME}\`、\`${EXE_NAME}.sha256\`
-          - **集成包（.node + exe）**：\`rustpin-win32-x64.zip\`、\`rustpin-win32-ia32.zip\`
+          - **Windows 集成包（.node + exe）**：\`rustpin-win32-x64.zip\`、\`rustpin-win32-ia32.zip\`
+          - **macOS 集成包（.node + rustpin）**：\`rustpin-darwin-x64.zip\`、\`rustpin-darwin-arm64.zip\`、\`rustpin-native-darwin.zip\`（两架构合一）
           EOF
             fi
           fi
@@ -322,11 +324,13 @@ jobs:
             --clobber
 
   build-macos-native:
-    name: Build macOS native bundles (${{ needs.prepare.outputs.channel }})
-    # 只出 .node（macOS 上蒙层/OCR/录屏/长截图在能力表里就是关的），不构建 GUI 可执行文件。
+    name: Package macOS native bundles (${{ needs.prepare.outputs.channel }})
+    # 本仓库无法使用 macOS runner（macos-* 一建即 cancelled），所以 macOS 集成包在本地构建后
+    # 归档到 native/，这里在 ubuntu 上重新打包并上传到同一个 Release，保证各平台产物可下载。
+    # 刷新 native/rustpin-darwin-*.zip 的方式见 native/README.md。
     needs: prepare
     continue-on-error: true
-    runs-on: macos-14
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -334,25 +338,7 @@ jobs:
           ref: ${{ inputs.release_tag || github.ref }}
           fetch-depth: 1
 
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: native-macos
-
-      - name: Add darwin Rust targets
-        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
-
-      - name: Build native integration bundles (arm64 / x64)
-        env:
-          MACOSX_DEPLOYMENT_TARGET: "12.0"
-        run: |
-          node examples/electron/scripts/build-native.mjs --arch arm64
-          node examples/electron/scripts/build-native.mjs --arch x64
-
-      - name: Package native integration bundles
+      - name: Stage prebuilt darwin bundles
         shell: bash
         env:
           RELEASE_TAG_VALUE: ${{ needs.prepare.outputs.tag }}
@@ -361,35 +347,49 @@ jobs:
           rm -rf dist
           mkdir -p dist/stage
           for a in arm64 x64; do
-            node_file="artifacts/darwin-${a}/rustpin.darwin-${a}.node"
-            if [ ! -f "$node_file" ]; then
-              echo "::error::缺少 ${node_file}：darwin-${a} 的 .node 没有构建出来"
+            zip_file="native/rustpin-darwin-${a}.zip"
+            if [ ! -f "$zip_file" ]; then
+              echo "::error::缺少 ${zip_file}：请先按 native/README.md 归档 darwin-${a} 产物"
               exit 1
             fi
-            mkdir -p "dist/stage/darwin-${a}"
-            cp "$node_file" "dist/stage/darwin-${a}/"
-            if [ -f "${node_file}.sha256" ]; then
-              cp "${node_file}.sha256" "dist/stage/darwin-${a}/"
+            unzip -q "$zip_file" -d "dist/stage/darwin-${a}"
+            if [ ! -f "dist/stage/darwin-${a}/rustpin.darwin-${a}.node" ]; then
+              echo "::error::${zip_file} 里缺少 rustpin.darwin-${a}.node"
+              exit 1
+            fi
+            if [ ! -f "dist/stage/darwin-${a}/rustpin" ]; then
+              echo "::error::${zip_file} 里缺少 rustpin 可执行文件"
+              exit 1
             fi
           done
           cat > dist/stage/README.txt <<EOF
           RustPin 原生截图集成包（macOS，版本 ${RELEASE_TAG_VALUE}）
 
-          文件：darwin-arm64/rustpin.darwin-arm64.node、darwin-x64/rustpin.darwin-x64.node 及各自 .sha256
-          最低系统：macOS 12（Monterey），按架构分目录，宿主位数必须与包一致。
+          目录：darwin-arm64/、darwin-x64/，各自包含 rustpin.darwin-<arch>.node 与 rustpin 可执行文件
+          最低系统：macOS 12（Monterey），宿主位数必须与包一致，可执行文件与 .node 必须放在同一目录。
 
           用法（Electron 主进程）：
-            const rustpin = require("./native/rustpin.darwin-arm64.node");
-            const displays = rustpin.displays();
-            const shot = await rustpin.captureDisplay(0);
+            const { captureNativeOverlay } = require("./darwin-arm64/rustpin.darwin-arm64.node");
+            const result = await captureNativeOverlay({
+              appPath: "/绝对路径/darwin-arm64/rustpin",
+              copy: true,
+              hideTools: ["ocr", "pin", "long", "record", "save", "translate"],
+            });
 
           说明：
             - .node 为 N-API 8：Electron 22.3.24 ~ 22.3.27 与 Node 16 通用，不需要 electron-rebuild。
-            - macOS 上 captureNativeOverlay / 长截图 / 录屏 / 文字识别 / 翻译均按能力表返回不支持，请用 captureDisplay / captureRegion。
-            - 抓屏需要「屏幕录制」权限，首次调用会由系统弹窗申请。
+            - macOS 上支持框选截图、全屏截图、标注、复制、保存、取色、窗口探测；
+              pin / OCR / 文字提取 / 翻译 / 长截图 / 录屏返回「不支持」。
+            - 抓屏需要「屏幕录制」权限，首次调用会由系统弹窗申请；若只拿到壁纸，请确认授权的是
+              启动进程链最顶层的宿主 app。
           EOF
           (cd dist/stage && zip -qry ../rustpin-native-darwin.zip .)
-          cd dist && shasum -a 256 rustpin-native-darwin.zip | awk '{print $1"  rustpin-native-darwin.zip"}' > rustpin-native-darwin.zip.sha256
+          cd dist
+          shasum -a 256 rustpin-native-darwin.zip | awk '{print $1"  rustpin-native-darwin.zip"}' > rustpin-native-darwin.zip.sha256
+          cp ../native/rustpin-darwin-arm64.zip ../native/rustpin-darwin-x64.zip .
+          for z in rustpin-darwin-arm64.zip rustpin-darwin-x64.zip; do
+            shasum -a 256 "$z" | awk -v f="$z" '{print $1"  "f}' > "$z.sha256"
+          done
 
       - name: Upload native bundles artifact
         uses: actions/upload-artifact@v4
@@ -398,6 +398,8 @@ jobs:
           path: |
             dist/rustpin-native-darwin.zip
             dist/rustpin-native-darwin.zip.sha256
+            dist/rustpin-darwin-arm64.zip
+            dist/rustpin-darwin-x64.zip
 
       - name: Upload native bundles to draft GitHub Release
         env:
@@ -408,12 +410,18 @@ jobs:
           gh release upload "${{ needs.prepare.outputs.tag }}" \
             "dist/rustpin-native-darwin.zip" \
             "dist/rustpin-native-darwin.zip.sha256" \
+            "dist/rustpin-darwin-arm64.zip" \
+            "dist/rustpin-darwin-arm64.zip.sha256" \
+            "dist/rustpin-darwin-x64.zip" \
+            "dist/rustpin-darwin-x64.zip.sha256" \
             --repo "${GITHUB_REPOSITORY}" \
             --clobber
 
   macos-check:
     name: macOS Check (advisory)
+    # 本仓库无可用 macOS runner，默认跳过；需要时把仓库变量 ENABLE_MACOS_RUNNER 设为 true 再启用。
     needs: prepare
+    if: vars.ENABLE_MACOS_RUNNER == 'true'
     continue-on-error: true
     runs-on: macos-latest
     steps:
