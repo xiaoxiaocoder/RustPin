@@ -6,7 +6,7 @@
 
 **一款轻量、顺手的 Windows 截图、标注与贴图工具**
 
-[![Version](https://img.shields.io/badge/Version-v1.0.3-2589FF.svg)](https://github.com/just4pepsi/RustPin/releases/tag/v1.0.3)
+[![Version](https://img.shields.io/badge/Version-v1.0.5-2589FF.svg)](https://github.com/just4pepsi/RustPin/releases/tag/v1.0.5)
 [![Windows](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-0078D6.svg?logo=windows)](https://github.com/just4pepsi/RustPin/releases)
 [![Size](https://img.shields.io/badge/Single%20File-~10%20MB-2EA043.svg)](https://github.com/just4pepsi/RustPin/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
