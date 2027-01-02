@@ -6,12 +6,11 @@ use std::sync::Arc;
 use rustpin_core::{CapturedFrame, PhysicalPoint, PhysicalRect};
 use rustpin_platform::write_text_to_clipboard;
 
-use crate::config::AnnotationPrefs;
 use crate::session::{
     CaptureOutcome, DragMode, OcrOverlayMode, StylePopover, ToolbarAction, ToolbarMenu,
 };
 
-use super::OverlayShared;
+use super::{OverlayResult, OverlayShared};
 
 impl OverlayShared {
     pub(super) fn pin_view_offset(&self) -> PhysicalPoint {
@@ -71,7 +70,7 @@ impl OverlayShared {
         }
     }
 
-    pub(super) fn start_inline_ocr(&mut self) {
+    pub(super) fn start_inline_ocr(&mut self, auto_translate: bool) {
         if !crate::capabilities::TEXT_RECOGNITION {
             tracing::warn!("{}", crate::capabilities::unsupported_message("文字识别"));
             return;
@@ -93,7 +92,7 @@ impl OverlayShared {
         core.session.toolbar_menu = ToolbarMenu::None;
         self.ocr_epoch = self.ocr_epoch.wrapping_add(1);
         let epoch = self.ocr_epoch;
-        core.session.ocr_overlay.begin_ocr(sel);
+        core.session.ocr_overlay.begin_ocr(sel, auto_translate);
         let ocr_cfg = self.ocr_config.clone();
         let pending = Arc::clone(&self.pending_ocr);
         let cancel = Arc::clone(&self.snap_cancel);
@@ -165,16 +164,62 @@ impl OverlayShared {
         self.mark_dirty();
     }
 
-    pub(super) fn toggle_inline_ocr_translate(&mut self) {
-        let Some(mode) = self.session().map(|s| s.ocr_overlay.mode) else {
+    /// 触发「文字识别（OCR）」浮层：仅识别并停留在原文划选视图，不自动翻译。
+    pub(super) fn activate_inline_ocr(&mut self) {
+        let Some((mode, auto_trans)) = self
+            .session()
+            .map(|s| (s.ocr_overlay.mode, s.ocr_overlay.auto_translate))
+        else {
             return;
         };
         match mode {
-            OcrOverlayMode::Hidden => self.start_inline_ocr(),
-            OcrOverlayMode::Source => self.start_inline_translation(),
+            OcrOverlayMode::Hidden => self.start_inline_ocr(false),
+            OcrOverlayMode::Source => {
+                self.cancel_ocr_overlay();
+                self.mark_dirty();
+            }
             OcrOverlayMode::Translated => {
                 if let Some(s) = self.session_mut() {
                     s.ocr_overlay.switch_to_source();
+                }
+                self.mark_dirty();
+            }
+            OcrOverlayMode::LoadingOcr if auto_trans => {
+                if let Some(s) = self.session_mut() {
+                    s.ocr_overlay.auto_translate = false;
+                }
+                self.mark_dirty();
+            }
+            OcrOverlayMode::LoadingTranslate => {
+                // 丢弃正在进行的翻译请求，回退展示已识别原文。
+                self.ocr_epoch = self.ocr_epoch.wrapping_add(1);
+                if let Some(s) = self.session_mut() {
+                    s.ocr_overlay.switch_to_source();
+                }
+                self.mark_dirty();
+            }
+            OcrOverlayMode::LoadingOcr => {}
+        }
+    }
+
+    /// 触发「翻译」浮层：识别完成后自动接续翻译并直达译文视图。
+    pub(super) fn activate_inline_translate(&mut self) {
+        let Some((mode, auto_trans)) = self
+            .session()
+            .map(|s| (s.ocr_overlay.mode, s.ocr_overlay.auto_translate))
+        else {
+            return;
+        };
+        match mode {
+            OcrOverlayMode::Hidden => self.start_inline_ocr(true),
+            OcrOverlayMode::Source => self.start_inline_translation(),
+            OcrOverlayMode::Translated => {
+                self.cancel_ocr_overlay();
+                self.mark_dirty();
+            }
+            OcrOverlayMode::LoadingOcr if !auto_trans => {
+                if let Some(s) = self.session_mut() {
+                    s.ocr_overlay.auto_translate = true;
                 }
                 self.mark_dirty();
             }
@@ -198,6 +243,8 @@ impl OverlayShared {
         }
         if write_text_to_clipboard(trimmed).is_ok() {
             crate::toast::show_pill_success(label);
+            // 复制识别/译文后关闭截图蒙层。
+            self.finish(CaptureOutcome::Cancelled);
         } else {
             crate::toast::show_pill_error("写入剪贴板失败".into());
         }
@@ -270,7 +317,8 @@ impl OverlayShared {
 
     pub(super) fn execute_toolbar_action(&mut self, action: ToolbarAction) {
         match action {
-            ToolbarAction::Translate => self.toggle_inline_ocr_translate(),
+            ToolbarAction::Ocr => self.activate_inline_ocr(),
+            ToolbarAction::Translate => self.activate_inline_translate(),
             ToolbarAction::Pin => {
                 let translated_sel = self.session().and_then(|s| {
                     (s.ocr_overlay.mode == OcrOverlayMode::Translated
@@ -322,14 +370,14 @@ impl OverlayShared {
         }
     }
 
-    pub(super) fn take_result(
-        &mut self,
-    ) -> Option<(CapturedFrame, Option<CaptureOutcome>, AnnotationPrefs, u32)> {
+    pub(super) fn take_result(&mut self) -> Option<OverlayResult> {
         self.snap_cancel.store(true, Ordering::Relaxed);
         let mut core = self.core.take()?;
         let outcome = self.outcome.take();
         let prefs = core.session.export_annotation_prefs();
         let corner_level = core.session.capture_corner_radius;
+        let next_capture_cursor = core.session.cursor_pref_next;
+        let save_quick_mode = core.session.save_mode == crate::session::SaveMode::QuickSave;
         let mut snapshot = core.pin_viewport.take().map_or_else(
             || {
                 std::mem::replace(
@@ -343,6 +391,11 @@ impl OverlayShared {
             |view| view.frame,
         );
         if !matches!(outcome, None | Some(CaptureOutcome::Cancelled)) {
+            if core.session.show_cursor {
+                if let Some(cursor) = &core.session.captured_cursor {
+                    cursor.composite_onto_frame(&mut snapshot);
+                }
+            }
             core.session.canvas.composite_onto_frame(&mut snapshot);
         }
         if let Some(CaptureOutcome::PinTranslatedImage(sel)) = outcome {
@@ -365,6 +418,13 @@ impl OverlayShared {
                 .name("rustpin-drop-overlay".into())
                 .spawn(move || drop(monitors));
         }
-        Some((snapshot, outcome, prefs, corner_level))
+        Some(OverlayResult {
+            snapshot,
+            outcome,
+            annotation_prefs: prefs,
+            corner_level,
+            next_capture_cursor,
+            save_quick_mode,
+        })
     }
 }

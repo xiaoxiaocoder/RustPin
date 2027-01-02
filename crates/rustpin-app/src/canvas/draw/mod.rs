@@ -1,18 +1,21 @@
 //! 矢量标注软件光栅化引擎调度入口。
 
 mod arrows;
+mod emphasis;
 mod mosaic;
 mod shapes;
 mod text;
 mod watermark;
 
+pub(super) use emphasis::{
+    draw_highlighter, draw_spotlight_mask, draw_spotlight_outlines, SpotlightHole, SpotlightOutline,
+};
 pub(super) use mosaic::{draw_mosaic_annotation, draw_mosaic_transparent_preview};
 pub use shapes::{
-    dist_to_quad_bezier, quad_bezier_midpoint, quad_control_from_midpoint, snap_45_degrees,
+    dist_to_quad_bezier, quad_bezier_bounds, quad_bezier_midpoint, quad_control_from_midpoint,
+    snap_45_degrees,
 };
-pub(super) use shapes::{
-    dist_to_segment, draw_styled_segment, quad_bezier_bounds, to_alpha, to_chinese, to_roman,
-};
+pub(super) use shapes::{dist_to_segment, draw_styled_segment, to_alpha, to_chinese, to_roman};
 pub(super) use text::draw_text_label;
 pub(super) use watermark::draw_watermark_tile;
 
@@ -93,6 +96,7 @@ pub(super) fn draw_annotation(
                 clip,
             ),
         },
+        Annotation::Spotlight { .. } => {}
         Annotation::Arrow {
             start,
             end,
@@ -149,20 +153,46 @@ pub(super) fn draw_annotation(
                 );
             }
         }
+        Annotation::Highlighter {
+            mode,
+            rect,
+            points,
+            color,
+            thickness,
+            blend,
+        } => {
+            draw_highlighter(
+                *mode, *rect, points, *color, *thickness, *blend, bgra, width, height, origin,
+                clip, false,
+            );
+        }
         Annotation::Text {
             pos,
             max_width,
             text,
             color,
             font_size,
+            font_family,
             bold,
             italic,
             outline,
             ..
         } => {
             draw_text_label(
-                *pos, *max_width, text, *color, *font_size, *bold, *italic, *outline, bgra, width,
-                height, origin, clip,
+                *pos,
+                *max_width,
+                text,
+                *color,
+                *font_size,
+                font_family,
+                *bold,
+                *italic,
+                *outline,
+                bgra,
+                width,
+                height,
+                origin,
+                clip,
             );
         }
         Annotation::Step {

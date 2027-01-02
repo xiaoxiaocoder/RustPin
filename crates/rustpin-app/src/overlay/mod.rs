@@ -66,6 +66,18 @@ pub enum OverlayKey {
     Char(char),
 }
 
+/// 单次截图蒙层结束时的完整输出结果。
+pub struct OverlayResult {
+    pub snapshot: CapturedFrame,
+    pub outcome: Option<CaptureOutcome>,
+    pub annotation_prefs: AnnotationPrefs,
+    pub corner_level: u32,
+    /// 本轮通过快捷键切换后的下次截图 `capture_cursor` 状态（未切换时为 `None`）。
+    pub next_capture_cursor: Option<bool>,
+    /// 本轮结束后工具栏「保存」组合按钮记住的快速保存模式状态。
+    pub save_quick_mode: bool,
+}
+
 /// 单次事件处理后需要宿主窗口层执行的副作用。
 #[derive(Debug, Clone, Default)]
 pub struct OverlayEffects {
@@ -87,9 +99,12 @@ pub struct OverlayOptions {
     pub quick_copy_mode: bool,
     pub record_select_mode: bool,
     pub demo_canvas_mode: bool,
+    pub captured_cursor: Option<rustpin_core::CapturedCursor>,
+    pub show_cursor: bool,
     pub last_selection: Option<PhysicalRect>,
     pub initial_selection: Option<PhysicalRect>,
     pub initial_corner_radius: u32,
+    pub save_quick_mode: bool,
     pub annotation_prefs: AnnotationPrefs,
     pub pin_viewport: Option<PinViewport>,
     pub ocr_config: rustpin_ocr::OcrConfig,
@@ -128,7 +143,19 @@ impl ActiveOverlay {
         session.key_allow = options.key_allow;
         session.quick_copy_mode = options.quick_copy_mode;
         session.record_select_mode = options.record_select_mode;
+        if options.pin_viewport.is_none()
+            && !options.demo_canvas_mode
+            && !options.record_select_mode
+        {
+            session.captured_cursor = options.captured_cursor;
+            session.show_cursor = options.show_cursor && session.captured_cursor.is_some();
+        }
         session.apply_annotation_prefs(&options.annotation_prefs);
+        session.save_mode = if options.save_quick_mode {
+            crate::session::SaveMode::QuickSave
+        } else {
+            crate::session::SaveMode::SaveAs
+        };
         if !options.demo_canvas_mode
             && !options.record_select_mode
             && options.pin_viewport.is_none()
@@ -258,7 +285,48 @@ impl ActiveOverlay {
         self.shared.lock().map_or(true, |guard| guard.is_finished())
     }
 
-    pub fn take_result(mut self) -> (CapturedFrame, Option<CaptureOutcome>, AnnotationPrefs, u32) {
+    /// 若当前截图会话存在有效选区（或翻译态选区），提交未完成文字并直接贴图选区；
+    /// 无选区时返回 `false`，交由调用方回退为贴图剪贴板内容。
+    pub fn confirm_pin_if_selected(&self) -> bool {
+        let (ok, should_notify) = if let Ok(mut guard) = self.shared.lock() {
+            let outcome = guard.core.as_mut().and_then(|core| {
+                let outcome = if core.session.ocr_overlay.mode
+                    == crate::session::OcrOverlayMode::Translated
+                    && !core.session.ocr_overlay.selection.is_empty()
+                {
+                    Some(CaptureOutcome::PinTranslatedImage(
+                        core.session.ocr_overlay.selection,
+                    ))
+                } else {
+                    core.session
+                        .selection
+                        .filter(|r| !r.is_empty())
+                        .map(CaptureOutcome::PinImage)
+                };
+                if outcome.is_some() && core.session.canvas.is_editing_text() {
+                    core.session.canvas.commit_text();
+                }
+                outcome
+            });
+            if let Some(outcome) = outcome {
+                guard.finish(outcome);
+                (true, guard.take_done_notification())
+            } else {
+                (false, false)
+            }
+        } else {
+            (false, false)
+        };
+        if ok {
+            crate::settings_ui::close_overlay(self.id);
+            if should_notify {
+                notify_controller_done();
+            }
+        }
+        ok
+    }
+
+    pub fn take_result(mut self) -> OverlayResult {
         self.closed = true;
         crate::settings_ui::close_overlay(self.id);
         let mut guard = self.shared.lock().expect("overlay mutex poisoned");

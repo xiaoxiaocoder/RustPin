@@ -102,6 +102,10 @@ pub(in crate::render) fn compute_shortcut_guide_layout(
     if !ruler_lbl.is_empty() {
         rows.push((ruler_lbl, "开关屏幕像素标尺"));
     }
+    let cursor_lbl = rustpin_platform::format_hotkey_display(&sc.toggle_cursor);
+    if !cursor_lbl.is_empty() {
+        rows.push((cursor_lbl, "显隐鼠标光标"));
+    }
     let color_lbl = rustpin_platform::format_hotkey_display(&sc.copy_color);
     let color_pair = if color_lbl.is_empty() {
         "Shift".to_string()
@@ -118,11 +122,16 @@ pub(in crate::render) fn compute_shortcut_guide_layout(
     if !lg_lbl.is_empty() {
         rows.push((lg_lbl, "长截图 / 录制视频"));
     }
-    let trans_lbl = rustpin_platform::format_hotkey_display(&sc.translate);
-    if !trans_lbl.is_empty() {
-        rows.push((trans_lbl, "识别翻译区域文字"));
+    let copy_lbl = rustpin_platform::format_hotkey_display(&sc.copy);
+    if !copy_lbl.is_empty() {
+        rows.push((copy_lbl, "复制"));
     }
-    let pin_lbl = rustpin_platform::format_hotkey_display(&sc.pin);
+    let ocr_trans_lbl = join_pair_labels(&sc.ocr, &sc.translate);
+    if !ocr_trans_lbl.is_empty() {
+        rows.push((ocr_trans_lbl, "识别文字 / 翻译"));
+    }
+    let pin_hk = crate::config::current_pin_hotkey();
+    let pin_lbl = rustpin_platform::format_hotkey_display(&pin_hk);
     if !pin_lbl.is_empty() {
         rows.push((pin_lbl, "贴图"));
     }

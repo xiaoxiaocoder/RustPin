@@ -299,7 +299,23 @@ pub(in crate::settings_ui) fn apply_config_to_ui(win: &SettingsWindow, cfg: &App
     sync_toolbar_items_to_ui(win, cfg);
     sync_startup_status_to_ui(win, cfg);
     win.set_notify_on_startup(cfg.notify_on_startup);
+    win.set_notification_mode_index(
+        crate::config::NotificationMode::from_key(&cfg.notification_mode).to_index(),
+    );
     win.set_show_shortcut_guide(cfg.show_shortcut_guide);
+    win.set_capture_cursor(cfg.capture_cursor);
+    win.set_pin_double_click_index(match cfg.pin_double_click.as_str() {
+        "none" => 0,
+        "dock" => 1,
+        "copy" => 2,
+        "copy_and_close" => 3,
+        _ => 4,
+    });
+    win.set_pin_top_edge_dock_index(if cfg.pin_top_edge_dock == "snap" {
+        1
+    } else {
+        0
+    });
     win.set_data_dir_display(AppConfig::app_data_dir().to_string_lossy().as_ref().into());
 
     // 保存
@@ -360,6 +376,11 @@ pub(in crate::settings_ui) fn apply_config_to_ui(win: &SettingsWindow, cfg: &App
     // 快捷键（全局 + 系统）
     sync_shortcuts_to_ui(win, cfg);
 
+    // 历史记录
+    win.set_history_retention_index(
+        crate::config::HistoryRetention::from_key(&cfg.history_retention).to_index(),
+    );
+
     // 关于 / 更新
     let interval_idx = match cfg.update_check_interval.as_str() {
         "weekly" => 1,
@@ -367,14 +388,34 @@ pub(in crate::settings_ui) fn apply_config_to_ui(win: &SettingsWindow, cfg: &App
         _ => 0,
     };
     win.set_update_interval_index(interval_idx);
-    win.set_update_source_index(if cfg.update_source == "github" { 1 } else { 0 });
+    win.set_update_source_index(match cfg.update_source.as_str() {
+        "github" => 1,
+        "atomgit" => 2,
+        _ => 0,
+    });
     if let Some(info) = cached_available_update() {
+        let notes_lines = crate::updater::format_release_notes_lines(info.notes.as_deref(), 20);
+        let notes_text = notes_lines
+            .iter()
+            .map(|l| format!("• {l}"))
+            .collect::<Vec<_>>()
+            .join("\n");
         win.set_update_status_text(format!("发现新版本 {}", info.latest).into());
         win.set_update_status_color(Color::from_rgb_u8(0x25, 0x89, 0xFF));
         win.set_update_ready_to_install(true);
+        win.set_update_failed(false);
+        win.set_update_latest_version(info.latest.clone().into());
+        win.set_update_pub_date(info.pub_date.unwrap_or_default().into());
+        win.set_update_source_label(info.source.label().into());
+        win.set_update_notes_text(notes_text.into());
         win.set_update_button_label(format!("立即更新 {}", info.latest).into());
     } else {
         win.set_update_ready_to_install(false);
+        win.set_update_failed(false);
+        win.set_update_latest_version("".into());
+        win.set_update_pub_date("".into());
+        win.set_update_source_label("".into());
+        win.set_update_notes_text("".into());
         win.set_update_button_label("检查更新".into());
     }
 }
@@ -480,23 +521,10 @@ pub(in crate::settings_ui) fn sync_shortcuts_to_ui(win: &SettingsWindow, cfg: &A
             &cfg.hotkey_delayed_capture,
         ),
         ("global_fullscreen", "截取全屏", "", &cfg.hotkey_fullscreen),
-        ("global_record", "屏幕录制", "", &cfg.hotkey_record),
-        (
-            "global_demo_canvas",
-            "演示画布",
-            "全屏桌面标注与白板演示",
-            &cfg.hotkey_demo_canvas,
-        ),
-        (
-            "global_image_editor",
-            "图片编辑",
-            "打开独立图像编辑器，支持导入或拖入图片",
-            &cfg.hotkey_image_editor,
-        ),
         (
             "global_pin",
-            "剪贴板贴图",
-            "将剪贴板中的图片、文本或色值贴到桌面",
+            "贴图",
+            "如果有正在截图中的选区，则贴图选区，否则贴图剪贴板内容",
             &cfg.hotkey_pin,
         ),
         (
@@ -510,6 +538,19 @@ pub(in crate::settings_ui) fn sync_shortcuts_to_ui(win: &SettingsWindow, cfg: &A
             "恢复上次关闭的贴图",
             "",
             &cfg.hotkey_restore_pin,
+        ),
+        ("global_record", "屏幕录制", "", &cfg.hotkey_record),
+        (
+            "global_demo_canvas",
+            "演示画布",
+            "全屏桌面标注与白板演示",
+            &cfg.hotkey_demo_canvas,
+        ),
+        (
+            "global_image_editor",
+            "图片编辑",
+            "打开独立图像编辑器，支持导入或拖入图片",
+            &cfg.hotkey_image_editor,
         ),
         (
             "global_open_history",
@@ -531,14 +572,24 @@ pub(in crate::settings_ui) fn sync_shortcuts_to_ui(win: &SettingsWindow, cfg: &A
         ),
     ];
     let sys_common_rows: [(&str, &str, &str, &str); 6] = [
-        ("sys_copy", "复制", "", &sc.copy),
+        ("sys_select_all", "全选", "", &sc.select_all),
+        (
+            "sys_copy",
+            "复制",
+            "默认复制图片；在识别文字或翻译状态下复制选中或全部文字",
+            &sc.copy,
+        ),
         ("sys_save", "保存", "", &sc.save),
         ("sys_undo", "撤销", "", &sc.undo),
         ("sys_redo", "重做", "", &sc.redo),
-        ("sys_pin", "贴图", "", &sc.pin),
-        ("sys_select_all", "全选", "", &sc.select_all),
+        (
+            "sys_pin_dock",
+            "图片贴边",
+            "贴图获得焦点时按此键快速收起到屏幕顶部居中色块或取消贴边",
+            &sc.pin_dock,
+        ),
     ];
-    let sys_capture_rows: [(&str, &str, &str, &str); 9] = [
+    let sys_capture_rows: [(&str, &str, &str, &str); 11] = [
         (
             "sys_toggle_snap",
             "切换窗口吸附",
@@ -565,9 +616,15 @@ pub(in crate::settings_ui) fn sync_shortcuts_to_ui(win: &SettingsWindow, cfg: &A
         ),
         ("sys_copy_color", "复制色值", "", &sc.copy_color),
         (
+            "sys_ocr",
+            "识别文字",
+            "在截图或贴图中识别文字并支持划选复制（不自动翻译）",
+            &sc.ocr,
+        ),
+        (
             "sys_translate",
-            "翻译 / OCR 贴字",
-            "识别选区文字并支持行内翻译与贴字",
+            "翻译",
+            "识别文字并直接显示译文，再次按键切换或关闭",
             &sc.translate,
         ),
         ("sys_long_screenshot", "长截图", "", &sc.long_screenshot),
@@ -577,6 +634,12 @@ pub(in crate::settings_ui) fn sync_shortcuts_to_ui(win: &SettingsWindow, cfg: &A
             "切换白板",
             "演示画布中切换桌面底图与纯白板",
             &sc.toggle_whiteboard,
+        ),
+        (
+            "sys_toggle_cursor",
+            "显隐鼠标光标",
+            "截图时切换鼠标光标显示并记住状态，下次截图生效",
+            &sc.toggle_cursor,
         ),
     ];
     let sys_record_rows: [(&str, &str, &str, &str); 6] = [

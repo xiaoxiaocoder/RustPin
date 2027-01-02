@@ -1,28 +1,38 @@
 //! Windows GDI 蒙层底层缓冲、复用窗口池与按键/光标辅助类型。
 
+use std::cell::Cell;
 use std::ptr::null_mut;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use rustpin_core::PhysicalRect;
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
+    BITMAPINFOHEADER, BI_RGB, CLEARTYPE_QUALITY, DEFAULT_CHARSET, DIB_RGB_COLORS, FW_NORMAL,
+    HBITMAP, HDC, HGDIOBJ, LOGFONTW,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::Ime::ImmGetVirtualKey;
+use windows::Win32::UI::Input::Ime::{
+    ImmAssociateContext, ImmAssociateContextEx, ImmGetContext, ImmGetConversionStatus,
+    ImmGetDefaultIMEWnd, ImmGetVirtualKey, ImmReleaseContext, ImmSetCandidateWindow,
+    ImmSetCompositionFontW, ImmSetCompositionWindow, ImmSetConversionStatus, ImmSetOpenStatus,
+    CANDIDATEFORM, CFS_EXCLUDE, CFS_POINT, COMPOSITIONFORM, HIMC, IACE_DEFAULT,
+    IME_CMODE_ALPHANUMERIC, IME_CONVERSION_MODE, IME_SENTENCE_MODE,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    MapVirtualKeyW, UnregisterHotKey, MAPVK_VSC_TO_VK, VK_BACK, VK_DELETE, VK_DOWN, VK_END,
-    VK_ESCAPE, VK_F2, VK_HOME, VK_LEFT, VK_NEXT, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD,
+    ActivateKeyboardLayout, GetFocus, GetKeyboardLayout, MapVirtualKeyW, SetFocus,
+    UnregisterHotKey, ACTIVATE_KEYBOARD_LAYOUT_FLAGS, MAPVK_VSC_TO_VK, VK_BACK, VK_DELETE, VK_DOWN,
+    VK_END, VK_ESCAPE, VK_F2, VK_HOME, VK_LEFT, VK_NEXT, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD,
     VK_PRIOR, VK_PROCESSKEY, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, LoadCursorW, RegisterClassW, SetCursor, CS_DBLCLKS, IDC_ARROW,
-    IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE,
-    IDC_SIZEWE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DestroyWindow, GetWindowThreadProcessId, LoadCursorW, RegisterClassW,
+    SendMessageTimeoutW, SendMessageW, SetCursor, CS_DBLCLKS, IDC_ARROW, IDC_CROSS, IDC_HAND,
+    IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, SMTO_ABORTIFHUNG,
+    WM_IME_SETCONTEXT, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use super::wndproc::overlay_wnd_proc;
@@ -115,12 +125,116 @@ impl Drop for GdiBackbuffer {
     }
 }
 
+const WM_IME_CONTROL: u32 = 0x0283;
+const IMC_GETCONVERSIONMODE: usize = 0x0001;
+const IMC_SETCONVERSIONMODE: usize = 0x0002;
+const IMC_GETOPENSTATUS: usize = 0x0005;
+const IMC_SETOPENSTATUS: usize = 0x0006;
+const IME_CTRL_TIMEOUT_MS: u32 = 20;
+/// Win32 `ISC_SHOWUIALL`：允许系统与第三方输入法显示组合串、候选框与引导界面。
+const ISC_SHOWUIALL: isize = 0xC000_000Fu32 as isize;
+
+thread_local! {
+    /// 正在为重新激活 TSF 候选框而执行瞬时焦点重入（期间忽略 `WM_KILLFOCUS` 副作用）。
+    static REACQUIRING_IME_FOCUS: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(super) fn is_reacquiring_ime_focus() -> bool {
+    REACQUIRING_IME_FOCUS.with(Cell::get)
+}
+
+/// 将输入法组合串字体（按 DPI 缩放）、组合位置与候选框避让区域同步至目标输入框。
+pub(super) fn position_hwnd_ime_window(hwnd: HWND, target: (i32, i32, u32, u32)) {
+    let (px, py, box_h, font_px) = target;
+    let anchor = POINT {
+        x: px,
+        y: py + box_h as i32 + 4,
+    };
+    let mut lf = LOGFONTW {
+        lfHeight: -(font_px.clamp(12, 48) as i32),
+        lfWeight: FW_NORMAL.0 as i32,
+        lfCharSet: DEFAULT_CHARSET,
+        lfQuality: CLEARTYPE_QUALITY,
+        ..Default::default()
+    };
+    for (dst, src) in lf
+        .lfFaceName
+        .iter_mut()
+        .zip(crate::theme::FONT_UI_FAMILY.encode_utf16())
+    {
+        *dst = src;
+    }
+    unsafe {
+        let himc = ImmGetContext(hwnd);
+        if !himc.0.is_null() {
+            let _ = ImmSetCompositionFontW(himc, &lf);
+            let comp = COMPOSITIONFORM {
+                dwStyle: CFS_POINT,
+                ptCurrentPos: anchor,
+                ..Default::default()
+            };
+            let cand = CANDIDATEFORM {
+                dwIndex: 0,
+                dwStyle: CFS_EXCLUDE,
+                ptCurrentPos: anchor,
+                rcArea: RECT {
+                    left: px,
+                    top: py,
+                    right: px + 16,
+                    bottom: py + box_h as i32 + 4,
+                },
+            };
+            let _ = ImmSetCompositionWindow(himc, &comp);
+            let _ = ImmSetCandidateWindow(himc, &cand);
+            let _ = ImmReleaseContext(hwnd, himc);
+        }
+    }
+}
+
+/// 通知窗口重新启用或关闭 IME UI 上下文；在已聚焦窗口上动态开启 IME 时，
+/// 通过一次无副作用的 `SetFocus(NULL) -> SetFocus(hwnd)` 触发 Win10/11 TSF 重新挂载现代候选框工具条。
+pub(super) fn notify_hwnd_ime_context(
+    hwnd: HWND,
+    enabled: bool,
+    target: Option<(i32, i32, u32, u32)>,
+) {
+    if hwnd.0.is_null() {
+        return;
+    }
+    unsafe {
+        if enabled && GetFocus() == hwnd {
+            REACQUIRING_IME_FOCUS.with(|f| f.set(true));
+            let _ = SetFocus(HWND::default());
+            let _ = SetFocus(hwnd);
+            REACQUIRING_IME_FOCUS.with(|f| f.set(false));
+        } else {
+            let flags = if enabled { ISC_SHOWUIALL } else { 0 };
+            let _ = SendMessageW(hwnd, WM_IME_SETCONTEXT, WPARAM(1), LPARAM(flags));
+        }
+    }
+    if enabled {
+        if let Some(t) = target {
+            position_hwnd_ime_window(hwnd, t);
+        }
+    }
+}
+
+/// 截图前或退出文字输入态时的输入法开关与转换模式快照。
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct ImeModeSnapshot {
+    pub(super) open: bool,
+    pub(super) conv_mode: u32,
+}
+
 /// 池化复用的 Windows GDI 全屏置顶蒙层窗口（常驻隐藏，零 OpenGL / WGL 开销）。
 pub(in crate::settings_ui) struct PooledOverlayWindow {
     pub(super) hwnd: HWND,
     pub(super) dib: Option<GdiBackbuffer>,
     pub(super) self_invalidated: bool,
     pub(super) force_full_blit: bool,
+    pub(super) saved_himc: HIMC,
+    pub(super) saved_ime_mode: Option<ImeModeSnapshot>,
+    pub(super) ime_enabled: bool,
 }
 
 impl PooledOverlayWindow {
@@ -150,6 +264,9 @@ impl PooledOverlayWindow {
             dib: None,
             self_invalidated: false,
             force_full_blit: false,
+            saved_himc: HIMC::default(),
+            saved_ime_mode: None,
+            ime_enabled: true,
         })
     }
 
@@ -168,15 +285,218 @@ impl PooledOverlayWindow {
     pub(in crate::settings_ui) fn release_idle_buffer(&mut self) {
         self.dib = None;
     }
+
+    /// 在非 `SLINT_CTX` 借用上下文中挂载或断开窗口 IME 上下文。
+    pub(super) fn set_ime_enabled(&mut self, enabled: bool) {
+        if self.hwnd.0.is_null() || self.ime_enabled == enabled {
+            return;
+        }
+        let (next_himc, next_mode) =
+            apply_hwnd_ime_state(self.hwnd, self.saved_himc, self.saved_ime_mode, enabled);
+        self.saved_himc = next_himc;
+        self.saved_ime_mode = next_mode;
+        self.ime_enabled = enabled;
+    }
 }
 
 impl Drop for PooledOverlayWindow {
     fn drop(&mut self) {
         self.dib = None;
         if !self.hwnd.0.is_null() {
+            if !self.ime_enabled {
+                let _ = apply_hwnd_ime_state(self.hwnd, self.saved_himc, self.saved_ime_mode, true);
+                self.saved_himc = HIMC::default();
+                self.saved_ime_mode = None;
+                self.ime_enabled = true;
+            }
             unsafe {
                 let _ = DestroyWindow(self.hwnd);
             }
+        }
+    }
+}
+
+/// 读取指定窗口的输入法开关与转换模式（支持跨进程 TSF 默认 IME 窗口，带短超时保护）。
+pub(super) fn read_hwnd_ime_mode(hwnd: HWND) -> Option<ImeModeSnapshot> {
+    if hwnd.0.is_null() {
+        return None;
+    }
+    unsafe {
+        let ime_wnd = ImmGetDefaultIMEWnd(hwnd);
+        if ime_wnd.0.is_null() {
+            return None;
+        }
+        let mut open_res = 0usize;
+        let ok_open = SendMessageTimeoutW(
+            ime_wnd,
+            WM_IME_CONTROL,
+            WPARAM(IMC_GETOPENSTATUS),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            IME_CTRL_TIMEOUT_MS,
+            Some(&mut open_res),
+        )
+        .0 != 0;
+        let mut conv_res = 0usize;
+        let ok_conv = SendMessageTimeoutW(
+            ime_wnd,
+            WM_IME_CONTROL,
+            WPARAM(IMC_GETCONVERSIONMODE),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            IME_CTRL_TIMEOUT_MS,
+            Some(&mut conv_res),
+        )
+        .0 != 0;
+        (ok_open || ok_conv).then_some(ImeModeSnapshot {
+            open: open_res != 0,
+            conv_mode: conv_res as u32,
+        })
+    }
+}
+
+/// 将指定窗口的键盘布局同步至截图前的前景窗口（避免从 `en-US` 进入截图时被切成 `zh-CN`）。
+pub(super) fn sync_thread_layout_from_hwnd(prev_fg: HWND) {
+    if prev_fg.0.is_null() {
+        return;
+    }
+    unsafe {
+        let prev_tid = GetWindowThreadProcessId(prev_fg, None);
+        if prev_tid == 0 {
+            return;
+        }
+        let prev_hkl = GetKeyboardLayout(prev_tid);
+        let cur_hkl = GetKeyboardLayout(0);
+        if !prev_hkl.0.is_null() && prev_hkl != cur_hkl {
+            let _ = ActivateKeyboardLayout(prev_hkl, ACTIVATE_KEYBOARD_LAYOUT_FLAGS(0));
+        }
+    }
+}
+
+/// 强制将指定窗口的 IME 切至关闭与半角英文状态（同时兼容 IMM32 与 Win10/11 TSF 默认 IME 窗口）。
+pub(super) fn force_hwnd_ime_english(hwnd: HWND) {
+    if hwnd.0.is_null() {
+        return;
+    }
+    unsafe {
+        let himc = ImmGetContext(hwnd);
+        if !himc.0.is_null() {
+            let mut conv = IME_CONVERSION_MODE::default();
+            let mut sent = IME_SENTENCE_MODE::default();
+            let _ = ImmGetConversionStatus(himc, Some(&mut conv), Some(&mut sent));
+            let _ = ImmSetConversionStatus(himc, IME_CMODE_ALPHANUMERIC, sent);
+            let _ = ImmSetOpenStatus(himc, false);
+            let _ = ImmReleaseContext(hwnd, himc);
+        }
+        let ime_wnd = ImmGetDefaultIMEWnd(hwnd);
+        if !ime_wnd.0.is_null() {
+            let mut _res = 0usize;
+            let _ = SendMessageTimeoutW(
+                ime_wnd,
+                WM_IME_CONTROL,
+                WPARAM(IMC_SETCONVERSIONMODE),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                IME_CTRL_TIMEOUT_MS,
+                Some(&mut _res),
+            );
+            let _ = SendMessageTimeoutW(
+                ime_wnd,
+                WM_IME_CONTROL,
+                WPARAM(IMC_SETOPENSTATUS),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                IME_CTRL_TIMEOUT_MS,
+                Some(&mut _res),
+            );
+        }
+    }
+}
+
+pub(super) fn restore_hwnd_ime_mode(hwnd: HWND, mode: ImeModeSnapshot) {
+    if hwnd.0.is_null() {
+        return;
+    }
+    unsafe {
+        let himc = ImmGetContext(hwnd);
+        if !himc.0.is_null() {
+            let mut _conv = IME_CONVERSION_MODE::default();
+            let mut sent = IME_SENTENCE_MODE::default();
+            let _ = ImmGetConversionStatus(himc, Some(&mut _conv), Some(&mut sent));
+            let _ = ImmSetConversionStatus(himc, IME_CONVERSION_MODE(mode.conv_mode), sent);
+            let _ = ImmSetOpenStatus(himc, mode.open);
+            let _ = ImmReleaseContext(hwnd, himc);
+        }
+        let ime_wnd = ImmGetDefaultIMEWnd(hwnd);
+        if !ime_wnd.0.is_null() {
+            let mut _res = 0usize;
+            let _ = SendMessageTimeoutW(
+                ime_wnd,
+                WM_IME_CONTROL,
+                WPARAM(IMC_SETCONVERSIONMODE),
+                LPARAM(mode.conv_mode as isize),
+                SMTO_ABORTIFHUNG,
+                IME_CTRL_TIMEOUT_MS,
+                Some(&mut _res),
+            );
+            let _ = SendMessageTimeoutW(
+                ime_wnd,
+                WM_IME_CONTROL,
+                WPARAM(IMC_SETOPENSTATUS),
+                LPARAM(i32::from(mode.open) as isize),
+                SMTO_ABORTIFHUNG,
+                IME_CTRL_TIMEOUT_MS,
+                Some(&mut _res),
+            );
+        }
+    }
+}
+
+/// 查询当前窗口在 `SLINT_CTX` 中记录的 IME 启用状态（使用 `try_borrow` 防止同步消息重入）。
+pub(super) fn is_overlay_ime_enabled(hwnd: HWND) -> bool {
+    SLINT_CTX.with(|ctx_slot| {
+        ctx_slot
+            .try_borrow()
+            .ok()
+            .and_then(|b| {
+                b.as_ref()?
+                    .overlay_slot
+                    .as_ref()?
+                    .entries
+                    .iter()
+                    .find(|e| e.win.hwnd == hwnd)
+                    .map(|e| e.win.ime_enabled)
+            })
+            .unwrap_or(false)
+    })
+}
+
+/// 挂载或断开指定窗口的 IME 上下文（调用方需先释放 `SLINT_CTX` 借用，防止 `WM_IME_*` 同步重入）。
+///
+/// 非文字输入态同时执行「强制英文关闭 + 断开 `HIMC`」，避免按下单键快捷键弹出候选框或将英文状态切回中文；
+/// 进入文字标注、水印编辑等输入态时恢复原上下文与模式快照，不破坏用户原本的中文输入体验。
+pub(super) fn apply_hwnd_ime_state(
+    hwnd: HWND,
+    saved_himc: HIMC,
+    saved_mode: Option<ImeModeSnapshot>,
+    enabled: bool,
+) -> (HIMC, Option<ImeModeSnapshot>) {
+    unsafe {
+        if enabled {
+            if !saved_himc.0.is_null() {
+                let _ = ImmAssociateContext(hwnd, saved_himc);
+            } else {
+                let _ = ImmAssociateContextEx(hwnd, HIMC::default(), IACE_DEFAULT);
+            }
+            if let Some(mode) = saved_mode {
+                restore_hwnd_ime_mode(hwnd, mode);
+            }
+            (HIMC::default(), saved_mode)
+        } else {
+            let mode = read_hwnd_ime_mode(hwnd).or(saved_mode);
+            force_hwnd_ime_english(hwnd);
+            let prev_himc = ImmAssociateContext(hwnd, HIMC::default());
+            (prev_himc, mode)
         }
     }
 }

@@ -18,9 +18,10 @@ jobs:
   windows-check:
     name: Windows Check & Build
     runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
@@ -45,7 +46,7 @@ jobs:
         run: cargo build --release
 
       - name: Upload CI build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: rustpin-ci-windows-x64
           path: target/release/rustpin.exe
@@ -67,57 +68,38 @@ jobs:
           Write-Host "同步 main 分支至 CNB..." -ForegroundColor Cyan
           git -c "http.extraHeader=Authorization: Basic $auth" push --force $cnbUrl "HEAD:refs/heads/main"
 
-  macos-check:
-    name: macOS Check & Test
-    runs-on: macos-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-
-      - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
-
-      - name: Check cross-platform crates on macOS
+      - name: Sync main branch to AtomGit
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          ATOMGIT_TOKEN: ${{ secrets.ATOMGIT_TOKEN }}
         run: |
-          cargo check -p rustpin-core -p rustpin-platform -p rustpin-capture -p rustpin-stitch -p rustpin-ocr -p rustpin-recorder -p rustpin-app
+          $token = if ($env:ATOMGIT_TOKEN) { $env:ATOMGIT_TOKEN.Trim() } else { "" }
+          if ([string]::IsNullOrWhiteSpace($token)) {
+            Write-Host "ATOMGIT_TOKEN 未配置，跳过 AtomGit 仓库同步。" -ForegroundColor Yellow
+            exit 0
+          }
+          $atomgitUrl = "https://oauth2:$token@atomgit.com/Just4Pepsi/RustPin.git"
+          Write-Host "同步 main 分支至 AtomGit..." -ForegroundColor Cyan
+          git push --force $atomgitUrl "HEAD:refs/heads/main"
 
-      - name: Run cross-platform unit tests on macOS
-        run: |
-          cargo test -p rustpin-core -p rustpin-platform -p rustpin-stitch -p rustpin-ocr -p rustpin-app
-
-  # 未来接入 Linux 时，取消下方注释并将 linux-check 加入 ci-gate.needs 即可，
+  # 未来接入 macOS / Linux 时，可在此新增对应 job 并加入 ci-gate.needs，
   # GitHub Rulesets 只需永久绑定一个必需检查项：`CI Gate`。
-  # linux-check:
-  #   name: Linux Check & Test
-  #   runs-on: ubuntu-latest
-  #   steps:
-  #     - uses: actions/checkout@v4
-  #     - uses: dtolnay/rust-toolchain@stable
-  #     - uses: Swatinem/rust-cache@v2
-  #     - run: cargo check -p rustpin-core -p rustpin-platform -p rustpin-stitch -p rustpin-ocr
-  #     - run: cargo test -p rustpin-core -p rustpin-platform -p rustpin-stitch -p rustpin-ocr
 
   ci-gate:
     name: CI Gate
     if: always()
-    needs: [windows-check, macos-check]
+    needs: [windows-check]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Verify required platform checks
         shell: bash
         run: |
           set -euo pipefail
           echo "windows-check: ${{ needs.windows-check.result }}"
-          echo "macos-check: ${{ needs.macos-check.result }}"
           if [[ "${{ needs.windows-check.result }}" != "success" ]]; then
             echo "::error::windows-check did not succeed (${{ needs.windows-check.result }})"
             exit 1
           fi
-          # macOS 目前处于跨平台联调阶段，待稳定后取消下行注释即可纳入强阻断门禁：
-          # if [[ "${{ needs.macos-check.result }}" != "success" ]]; then exit 1; fi
 

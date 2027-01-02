@@ -263,15 +263,13 @@ fn perform_history_pin(win: &SettingsWindow, entry: &crate::history::HistoryEntr
         crate::history::HistoryPayloadKind::Image => {
             if let Some(frame) = crate::history::HistoryStore::load_frame(&entry.path) {
                 controller_bus::send(ControllerMsg::HistoryPin(frame));
-                win.set_notice_text("已重新贴图".into());
-                win.set_notice_is_error(false);
+                crate::settings_ui::bridge::show_settings_notice(win, "已重新贴图", false);
             }
         }
         crate::history::HistoryPayloadKind::Text => {
             if let Some(text) = crate::history::HistoryStore::load_text(&entry.path) {
                 controller_bus::send(ControllerMsg::HistoryPinText(text));
-                win.set_notice_text("已贴图剪切板文本".into());
-                win.set_notice_is_error(false);
+                crate::settings_ui::bridge::show_settings_notice(win, "已贴图剪切板文本", false);
             }
         }
         crate::history::HistoryPayloadKind::Video => {}
@@ -285,20 +283,15 @@ fn perform_history_copy(win: &SettingsWindow, entry: &crate::history::HistoryEnt
                 return;
             };
             match rustpin_platform::write_image_to_clipboard(&frame) {
-                Ok(()) => {
-                    win.set_notice_text("已复制图片到剪贴板".into());
-                    win.set_notice_is_error(false);
-                }
+                Ok(()) => crate::toast::show_pill_success("已复制图片到剪贴板".into()),
                 Err(err) => error!("failed to copy history image: {err}"),
             }
         }
         crate::history::HistoryPayloadKind::Video => {
             if crate::record_result::copy_file_to_clipboard(&entry.path) {
-                win.set_notice_text("已复制视频文件到剪贴板".into());
-                win.set_notice_is_error(false);
+                crate::toast::show_pill_success("已复制视频文件到剪贴板".into());
             } else {
-                win.set_notice_text("复制视频文件失败".into());
-                win.set_notice_is_error(true);
+                crate::settings_ui::bridge::show_settings_notice(win, "复制视频文件失败", true);
             }
         }
         crate::history::HistoryPayloadKind::Text => {
@@ -306,17 +299,17 @@ fn perform_history_copy(win: &SettingsWindow, entry: &crate::history::HistoryEnt
                 return;
             };
             match rustpin_platform::write_text_to_clipboard(&text) {
-                Ok(()) => {
-                    win.set_notice_text("已复制文本到剪贴板".into());
-                    win.set_notice_is_error(false);
-                }
+                Ok(()) => crate::toast::show_pill_success("已复制文本到剪贴板".into()),
                 Err(err) => error!("failed to copy history text: {err}"),
             }
         }
     }
 }
 
-pub(in crate::settings_ui) fn bind_history_callbacks(win: &SettingsWindow) {
+pub(in crate::settings_ui) fn bind_history_callbacks(
+    win: &SettingsWindow,
+    state: &std::rc::Rc<RefCell<crate::config::AppConfig>>,
+) {
     let Some(h) = history_ctx_handles() else {
         return;
     };
@@ -354,6 +347,50 @@ pub(in crate::settings_ui) fn bind_history_callbacks(win: &SettingsWindow) {
             *handles.selected.borrow_mut() = None;
             if let Some(w) = weak.upgrade() {
                 sync_history_page(&w, &handles, false);
+            }
+        });
+    }
+    {
+        let weak = win.as_weak();
+        let handles = h.clone();
+        let st = state.clone();
+        win.on_history_retention_changed(move |idx| {
+            let retention = crate::config::HistoryRetention::from_index(idx);
+            let cloned = {
+                let mut cfg = st.borrow_mut();
+                cfg.history_retention = retention.as_key().into();
+                cfg.clone()
+            };
+            crate::settings_ui::bridge::request_save(cloned);
+
+            let pruned = {
+                let mut store = handles.store.borrow_mut();
+                store.reload();
+                let removed = store.prune_expired(retention);
+                let alive: std::collections::HashSet<u64> =
+                    store.entries().iter().map(|e| e.id).collect();
+                handles
+                    .thumb_cache
+                    .borrow_mut()
+                    .retain(|id, _| alive.contains(id));
+                removed
+            };
+            if pruned > 0 {
+                *handles.selected.borrow_mut() = None;
+                crate::settings_ui::refresh_clipboard_popup_if_open();
+            }
+            if let Some(w) = weak.upgrade() {
+                w.set_history_retention_index(retention.to_index());
+                sync_history_page(&w, &handles, false);
+                let notice = if pruned > 0 {
+                    format!(
+                        "保存时间已设为{}，已清理 {pruned} 条过期记录",
+                        retention.label()
+                    )
+                } else {
+                    format!("保存时间已设为{}", retention.label())
+                };
+                crate::settings_ui::bridge::show_settings_notice(&w, notice, false);
             }
         });
     }
@@ -459,8 +496,7 @@ pub(in crate::settings_ui) fn bind_history_callbacks(win: &SettingsWindow) {
             *handles.selected.borrow_mut() = None;
             if let Some(w) = weak.upgrade() {
                 sync_history_page(&w, &handles, false);
-                w.set_notice_text("已删除该条记录".into());
-                w.set_notice_is_error(false);
+                crate::settings_ui::bridge::show_settings_notice(&w, "已删除该条记录", false);
             }
         });
     }
@@ -470,8 +506,7 @@ pub(in crate::settings_ui) fn bind_history_callbacks(win: &SettingsWindow) {
         win.on_history_refresh_clicked(move || {
             if let Some(w) = weak.upgrade() {
                 sync_history_page(&w, &handles, true);
-                w.set_notice_text("已刷新历史列表".into());
-                w.set_notice_is_error(false);
+                crate::settings_ui::bridge::show_settings_notice(&w, "已刷新历史列表", false);
             }
         });
     }
@@ -511,8 +546,7 @@ pub(in crate::settings_ui) fn bind_history_callbacks(win: &SettingsWindow) {
             if let Some(w) = weak.upgrade() {
                 w.set_history_clear_confirm_open(false);
                 sync_history_page(&w, &handles, false);
-                w.set_notice_text(notice.into());
-                w.set_notice_is_error(false);
+                crate::settings_ui::bridge::show_settings_notice(&w, notice, false);
             }
         });
     }

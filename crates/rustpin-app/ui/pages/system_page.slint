@@ -1,9 +1,12 @@
 import { ScrollView } from "std-widgets.slint";
 import {
+    ActionButton,
     SectionCard,
+    SegmentGroup,
     SettingRow,
     ToggleSwitch,
 } from "../components/common.slint";
+import { FlatComboBox } from "../components/inputs.slint";
 
 // Tab 0: 系统
 export component SystemPage inherits ScrollView {
@@ -15,9 +18,15 @@ export component SystemPage inherits ScrollView {
     in-out property <bool> run-as-admin-elevated: false;
     in-out property <string> run-as-admin-desc: "";
     in-out property <bool> notify-on-startup: true;
+    in-out property <int> notification-mode-index: 2;
     in-out property <bool> show-shortcut-guide: true;
+    in-out property <bool> capture-cursor: false;
+    in-out property <int> pin-double-click-index: 4;
+    in-out property <int> pin-top-edge-dock-index: 0;
 
     callback config-bool-changed(string, bool);
+    callback config-index-changed(string, int);
+    callback preview-notification();
 
     VerticalLayout {
         width: root.width - 14px;
@@ -49,21 +58,86 @@ export component SystemPage inherits ScrollView {
             }
 
             SettingRow {
-                title: "启动后托盘通知";
-
-                ToggleSwitch {
-                    checked <=> root.notify-on-startup;
-                    toggled(v) => { root.config-bool-changed("notify_on_startup", v); }
-                }
-            }
-
-            SettingRow {
                 title: "截图时显示快捷键引导";
-                divider: false;
 
                 ToggleSwitch {
                     checked <=> root.show-shortcut-guide;
                     toggled(v) => { root.config-bool-changed("show_shortcut_guide", v); }
+                }
+            }
+
+            SettingRow {
+                title: "截图时捕获鼠标光标";
+                title-tooltip: "开启后截图默认保留触发瞬间的系统鼠标光标，也可在快捷键设置中绑定「显隐鼠标光标」随时切换并记住状态";
+                divider: false;
+
+                ToggleSwitch {
+                    checked <=> root.capture-cursor;
+                    toggled(v) => { root.config-bool-changed("capture_cursor", v); }
+                }
+            }
+        }
+
+        SectionCard {
+            title: "贴图交互";
+
+            SettingRow {
+                title: "双击贴图行为";
+                title-tooltip: "设置左键双击悬浮贴图时的动作：支持无操作、图片贴边（收起到屏幕顶部居中色块，悬停预览、拖拽恢复）、复制图片、复制并关闭、关闭图片";
+
+                FlatComboBox {
+                    width: 148px;
+                    model: ["无", "图片贴边", "复制图片", "复制并关闭", "关闭图片"];
+                    current-index <=> root.pin-double-click-index;
+                    selected(idx) => { root.config-index-changed("pin_double_click", idx); }
+                }
+            }
+
+            SettingRow {
+                title: "拖至顶边自动收起";
+                title-tooltip: "设为「吸附」后，将贴图拖动到当前屏幕顶部边缘并松手即可自动收起到顶边多色停靠栏，悬停色块预览、拖拽脱离恢复";
+                divider: false;
+
+                SegmentGroup {
+                    labels: ["无", "吸附"];
+                    current-index <=> root.pin-top-edge-dock-index;
+                    selected(idx) => { root.config-index-changed("pin_top_edge_dock", idx); }
+                }
+            }
+        }
+
+        SectionCard {
+            title: "通知管理";
+
+            SettingRow {
+                title: "通知方式";
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+
+                    SegmentGroup {
+                        labels: ["无通知", "图标通知", "弹窗通知"];
+                        current-index <=> root.notification-mode-index;
+                        selected(idx) => { root.config-index-changed("notification_mode", idx); }
+                    }
+
+                    ActionButton {
+                        text: "预览效果";
+                        min-w: 72px;
+                        btn-h: 34px;
+                        clicked => { root.preview-notification(); }
+                    }
+                }
+            }
+
+            SettingRow {
+                title: "启动后托盘通知";
+                divider: false;
+
+                ToggleSwitch {
+                    checked <=> root.notify-on-startup;
+                    toggled(v) => { root.config-bool-changed("notify_on_startup", v); }
                 }
             }
         }

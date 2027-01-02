@@ -7,8 +7,8 @@ use crate::text::{measure_text_width, TextStyle};
 use crate::theme::ToolbarTheme;
 
 use super::super::{
-    CaptureOutcome, CaptureSession, DragMode, QrMenuLayout, StylePopover, ToolbarAction,
-    ToolbarButton, ToolbarLayout, ToolbarMenu, ToolbarMenuLayout,
+    CaptureOutcome, CaptureSession, DragMode, QrMenuLayout, SaveMenuLayout, SaveMode, StylePopover,
+    ToolbarAction, ToolbarButton, ToolbarLayout, ToolbarMenu, ToolbarMenuLayout,
 };
 
 impl CaptureSession {
@@ -39,6 +39,7 @@ impl CaptureSession {
                 | DragMode::AdjustingCornerRadius
                 | DragMode::AdjustingSelectionCornerRadius
                 | DragMode::Sliding(_)
+                | DragMode::ScrollingFontList { .. }
                 | DragMode::MovingColorPicker { .. }
                 | DragMode::ColorPickerSv
                 | DragMode::ColorPickerHue
@@ -92,7 +93,14 @@ impl CaptureSession {
 
         let chevron_count = visible_actions
             .iter()
-            .filter(|a| matches!(a, ToolbarAction::Tool(ToolKind::Arrow | ToolKind::Text)))
+            .filter(|a| {
+                matches!(
+                    a,
+                    ToolbarAction::Tool(
+                        ToolKind::Shape | ToolKind::Pen | ToolKind::Arrow | ToolKind::Text
+                    ) | ToolbarAction::Save
+                )
+            })
             .count() as i32;
         let count = visible_actions.len() as i32 + i32::from(has_qr);
         let div_count = divider_before.len() as i32;
@@ -127,8 +135,11 @@ impl CaptureSession {
         let mut buttons = Vec::with_capacity(visible_actions.len());
         let mut qr_button = None;
         let mut dividers = Vec::with_capacity(divider_before.len());
+        let mut shape_chevron_rect = None;
+        let mut pen_chevron_rect = None;
         let mut arrow_chevron_rect = None;
         let mut text_chevron_rect = None;
+        let mut save_chevron_rect = None;
 
         let mut cx = bar_x + m.pad_x + m.grip_w;
         let by = bar_y + m.pad_y;
@@ -138,8 +149,13 @@ impl CaptureSession {
                 cx += div_w;
             }
             let action = match raw_action {
+                ToolbarAction::Tool(ToolKind::Shape) => ToolbarAction::Tool(self.shape_group_tool),
+                ToolbarAction::Tool(ToolKind::Pen) => ToolbarAction::Tool(self.pen_group_tool),
                 ToolbarAction::Tool(ToolKind::Arrow) => ToolbarAction::Tool(self.arrow_group_tool),
                 ToolbarAction::Tool(ToolKind::Text) => ToolbarAction::Tool(self.text_group_tool),
+                ToolbarAction::Save if self.save_mode == SaveMode::QuickSave => {
+                    ToolbarAction::QuickSave
+                }
                 other => other,
             };
             buttons.push(ToolbarButton {
@@ -147,7 +163,23 @@ impl CaptureSession {
                 rect: PhysicalRect::new(cx, by, m.btn_size as u32, m.btn_size as u32),
             });
             cx += m.btn_size;
-            if raw_action == ToolbarAction::Tool(ToolKind::Arrow) {
+            if raw_action == ToolbarAction::Tool(ToolKind::Shape) {
+                shape_chevron_rect = Some(PhysicalRect::new(
+                    cx,
+                    by,
+                    chevron_w as u32,
+                    m.btn_size as u32,
+                ));
+                cx += chevron_w;
+            } else if raw_action == ToolbarAction::Tool(ToolKind::Pen) {
+                pen_chevron_rect = Some(PhysicalRect::new(
+                    cx,
+                    by,
+                    chevron_w as u32,
+                    m.btn_size as u32,
+                ));
+                cx += chevron_w;
+            } else if raw_action == ToolbarAction::Tool(ToolKind::Arrow) {
                 arrow_chevron_rect = Some(PhysicalRect::new(
                     cx,
                     by,
@@ -157,6 +189,14 @@ impl CaptureSession {
                 cx += chevron_w;
             } else if raw_action == ToolbarAction::Tool(ToolKind::Text) {
                 text_chevron_rect = Some(PhysicalRect::new(
+                    cx,
+                    by,
+                    chevron_w as u32,
+                    m.btn_size as u32,
+                ));
+                cx += chevron_w;
+            } else if raw_action == ToolbarAction::Save {
+                save_chevron_rect = Some(PhysicalRect::new(
                     cx,
                     by,
                     chevron_w as u32,
@@ -189,17 +229,23 @@ impl CaptureSession {
             bar_rect,
             buttons,
             qr_button,
+            shape_chevron_rect,
+            pen_chevron_rect,
             arrow_chevron_rect,
             text_chevron_rect,
+            save_chevron_rect,
             dividers,
         })
     }
 
-    /// 箭头/折线 或 文本/水印 组合按钮的悬浮下拉切换菜单（默认在工具栏上方弹出，空间不足时下翻）。
+    /// 几何图形/聚光灯、画笔/荧光笔、箭头/折线 或 文本/水印 组合按钮的悬浮下拉切换菜单。
     pub fn toolbar_menu_layout(&self) -> Option<ToolbarMenuLayout> {
         if !matches!(
             self.toolbar_menu,
-            ToolbarMenu::ArrowGroup | ToolbarMenu::TextGroup
+            ToolbarMenu::ShapeGroup
+                | ToolbarMenu::PenGroup
+                | ToolbarMenu::ArrowGroup
+                | ToolbarMenu::TextGroup
         ) {
             return None;
         }
@@ -211,12 +257,34 @@ impl CaptureSession {
         let pad = (6.0 * scale).round() as i32;
         let row_h = (34.0 * scale).round() as i32;
         let row_gap = (2.0 * scale).round() as i32;
-        let item_w = (158.0 * scale).round() as i32;
+        let item_w = (166.0 * scale).round() as i32;
         let menu_w = item_w + pad * 2;
         let menu_h = pad * 2 + row_h * 2 + row_gap;
         let gap_y = (8.0 * scale).round() as i32;
 
         let anchor_btn = match self.toolbar_menu {
+            ToolbarMenu::ShapeGroup => {
+                bar.buttons
+                    .iter()
+                    .find(|b| {
+                        matches!(
+                            b.action,
+                            ToolbarAction::Tool(ToolKind::Shape | ToolKind::Spotlight)
+                        )
+                    })?
+                    .rect
+            }
+            ToolbarMenu::PenGroup => {
+                bar.buttons
+                    .iter()
+                    .find(|b| {
+                        matches!(
+                            b.action,
+                            ToolbarAction::Tool(ToolKind::Pen | ToolKind::Highlighter)
+                        )
+                    })?
+                    .rect
+            }
             ToolbarMenu::ArrowGroup => {
                 bar.buttons
                     .iter()
@@ -239,7 +307,7 @@ impl CaptureSession {
                     })?
                     .rect
             }
-            ToolbarMenu::None | ToolbarMenu::Qr => return None,
+            ToolbarMenu::None | ToolbarMenu::SaveGroup | ToolbarMenu::Qr => return None,
         };
         let anchor_x = anchor_btn.x - (6.0 * scale).round() as i32;
         let mx = anchor_x.clamp(mb.x + 8, (mb.right() - menu_w - 8).max(mb.x + 8));
@@ -257,6 +325,14 @@ impl CaptureSession {
             row_h as u32,
         );
         let items = match self.toolbar_menu {
+            ToolbarMenu::ShapeGroup => [
+                (ToolKind::Shape, "几何图形", "Shift+1", r0),
+                (ToolKind::Spotlight, "聚光灯", "Shift+0", r1),
+            ],
+            ToolbarMenu::PenGroup => [
+                (ToolKind::Pen, "画笔", "Shift+5", r0),
+                (ToolKind::Highlighter, "荧光笔", "Shift+6", r1),
+            ],
             ToolbarMenu::ArrowGroup => [
                 (ToolKind::Arrow, "箭头", "Shift+3", r0),
                 (ToolKind::Polyline, "折线", "Shift+2", r1),
@@ -265,12 +341,59 @@ impl CaptureSession {
                 (ToolKind::Text, "文本", "Shift+8", r0),
                 (ToolKind::Watermark, "水印", "Shift+-", r1),
             ],
-            ToolbarMenu::None | ToolbarMenu::Qr => return None,
+            ToolbarMenu::None | ToolbarMenu::SaveGroup | ToolbarMenu::Qr => return None,
         };
         Some(ToolbarMenuLayout {
             kind: self.toolbar_menu,
             rect: PhysicalRect::new(mx, my, menu_w as u32, menu_h as u32),
             items,
+        })
+    }
+
+    /// 保存 / 快速保存 组合按钮的悬浮下拉切换菜单（默认在工具栏上方弹出，空间不足时下翻）。
+    pub fn save_menu_layout(&self) -> Option<SaveMenuLayout> {
+        if self.toolbar_menu != ToolbarMenu::SaveGroup {
+            return None;
+        }
+        let bar = self.toolbar_layout()?;
+        let monitor = self.monitor_for(PhysicalPoint::new(bar.bar_rect.x, bar.bar_rect.y))?;
+        let mb = monitor.bounds;
+        let scale = monitor.scale_factor().clamp(1.0, 3.0);
+
+        let pad = (6.0 * scale).round() as i32;
+        let row_h = (34.0 * scale).round() as i32;
+        let row_gap = (2.0 * scale).round() as i32;
+        let item_w = (166.0 * scale).round() as i32;
+        let menu_w = item_w + pad * 2;
+        let menu_h = pad * 2 + row_h * 2 + row_gap;
+        let gap_y = (8.0 * scale).round() as i32;
+
+        let anchor_btn = bar
+            .buttons
+            .iter()
+            .find(|b| matches!(b.action, ToolbarAction::Save | ToolbarAction::QuickSave))?
+            .rect;
+        let anchor_x = anchor_btn.x - (6.0 * scale).round() as i32;
+        let mx = anchor_x.clamp(mb.x + 8, (mb.right() - menu_w - 8).max(mb.x + 8));
+        let my = if bar.bar_rect.y - gap_y - menu_h >= mb.y + 8 {
+            bar.bar_rect.y - gap_y - menu_h
+        } else {
+            (bar.bar_rect.bottom() + gap_y).min((mb.bottom() - menu_h - 8).max(mb.y + 8))
+        };
+
+        let r0 = PhysicalRect::new(mx + pad, my + pad, item_w as u32, row_h as u32);
+        let r1 = PhysicalRect::new(
+            mx + pad,
+            my + pad + row_h + row_gap,
+            item_w as u32,
+            row_h as u32,
+        );
+        Some(SaveMenuLayout {
+            rect: PhysicalRect::new(mx, my, menu_w as u32, menu_h as u32),
+            items: [
+                (SaveMode::SaveAs, "另存为", "Ctrl+S", r0),
+                (SaveMode::QuickSave, "快速保存", "", r1),
+            ],
         })
     }
 
@@ -373,7 +496,30 @@ impl CaptureSession {
     pub fn point_in_toolbar_menu(&self, pt: PhysicalPoint) -> bool {
         self.toolbar_menu_layout()
             .is_some_and(|m| m.rect.contains(pt))
+            || self.save_menu_layout().is_some_and(|m| m.rect.contains(pt))
             || self.qr_menu_layout().is_some_and(|m| m.rect.contains(pt))
+    }
+
+    /// 切换几何图形/聚光灯工具组中的子工具并立即激活（供下拉菜单及 Shift+1 / Shift+0 快捷键调用）。
+    pub fn select_shape_group_tool(&mut self, tool: ToolKind) {
+        if !matches!(tool, ToolKind::Shape | ToolKind::Spotlight) {
+            return;
+        }
+        self.shape_group_tool = tool;
+        self.toolbar_menu = ToolbarMenu::None;
+        self.style_popover = StylePopover::None;
+        self.canvas.select_tool(tool);
+    }
+
+    /// 切换画笔/荧光笔工具组中的子工具并立即激活（供下拉菜单及 Shift+5 / Shift+6 快捷键调用）。
+    pub fn select_pen_group_tool(&mut self, tool: ToolKind) {
+        if !matches!(tool, ToolKind::Pen | ToolKind::Highlighter) {
+            return;
+        }
+        self.pen_group_tool = tool;
+        self.toolbar_menu = ToolbarMenu::None;
+        self.style_popover = StylePopover::None;
+        self.canvas.select_tool(tool);
     }
 
     /// 切换箭头/折线工具组中的子工具并立即激活（供下拉菜单及 Shift+2 / Shift+3 快捷键调用）。
@@ -402,10 +548,17 @@ impl CaptureSession {
         if let Some(menu) = self.toolbar_menu_layout() {
             if let Some(&(kind, _, _, _)) = menu.items.iter().find(|(_, _, _, r)| r.contains(pt)) {
                 return Some(match menu.kind {
+                    ToolbarMenu::ShapeGroup => ToolbarAction::SelectShapeGroupTool(kind),
+                    ToolbarMenu::PenGroup => ToolbarAction::SelectPenGroupTool(kind),
                     ToolbarMenu::ArrowGroup => ToolbarAction::SelectArrowGroupTool(kind),
                     ToolbarMenu::TextGroup => ToolbarAction::SelectTextGroupTool(kind),
-                    ToolbarMenu::None | ToolbarMenu::Qr => return None,
+                    ToolbarMenu::None | ToolbarMenu::SaveGroup | ToolbarMenu::Qr => return None,
                 });
+            }
+        }
+        if let Some(menu) = self.save_menu_layout() {
+            if let Some(&(mode, _, _, _)) = menu.items.iter().find(|(_, _, _, r)| r.contains(pt)) {
+                return Some(ToolbarAction::SelectSaveGroupMode(mode));
             }
         }
         if let Some(qr_menu) = self.qr_menu_layout() {
@@ -423,11 +576,20 @@ impl CaptureSession {
             }
         }
         let layout = self.toolbar_layout()?;
+        if layout.shape_chevron_rect.is_some_and(|r| r.contains(pt)) {
+            return Some(ToolbarAction::ToggleShapeMenu);
+        }
+        if layout.pen_chevron_rect.is_some_and(|r| r.contains(pt)) {
+            return Some(ToolbarAction::TogglePenMenu);
+        }
         if layout.arrow_chevron_rect.is_some_and(|r| r.contains(pt)) {
             return Some(ToolbarAction::ToggleArrowMenu);
         }
         if layout.text_chevron_rect.is_some_and(|r| r.contains(pt)) {
             return Some(ToolbarAction::ToggleTextMenu);
+        }
+        if layout.save_chevron_rect.is_some_and(|r| r.contains(pt)) {
+            return Some(ToolbarAction::ToggleSaveMenu);
         }
         if layout.qr_button.is_some_and(|r| r.contains(pt)) {
             return Some(ToolbarAction::QrCode);
@@ -441,6 +603,24 @@ impl CaptureSession {
 
     pub fn trigger_toolbar(&mut self, action: ToolbarAction) -> Option<CaptureOutcome> {
         match action {
+            ToolbarAction::ToggleShapeMenu => {
+                self.toolbar_menu = if self.toolbar_menu == ToolbarMenu::ShapeGroup {
+                    ToolbarMenu::None
+                } else {
+                    ToolbarMenu::ShapeGroup
+                };
+                self.style_popover = StylePopover::None;
+                None
+            }
+            ToolbarAction::TogglePenMenu => {
+                self.toolbar_menu = if self.toolbar_menu == ToolbarMenu::PenGroup {
+                    ToolbarMenu::None
+                } else {
+                    ToolbarMenu::PenGroup
+                };
+                self.style_popover = StylePopover::None;
+                None
+            }
             ToolbarAction::ToggleArrowMenu => {
                 self.toolbar_menu = if self.toolbar_menu == ToolbarMenu::ArrowGroup {
                     ToolbarMenu::None
@@ -455,6 +635,15 @@ impl CaptureSession {
                     ToolbarMenu::None
                 } else {
                     ToolbarMenu::TextGroup
+                };
+                self.style_popover = StylePopover::None;
+                None
+            }
+            ToolbarAction::ToggleSaveMenu => {
+                self.toolbar_menu = if self.toolbar_menu == ToolbarMenu::SaveGroup {
+                    ToolbarMenu::None
+                } else {
+                    ToolbarMenu::SaveGroup
                 };
                 self.style_popover = StylePopover::None;
                 None
@@ -481,6 +670,14 @@ impl CaptureSession {
                 None
             }
             ToolbarAction::QrCopy | ToolbarAction::QrOpenUrl => None,
+            ToolbarAction::SelectShapeGroupTool(kind) => {
+                self.select_shape_group_tool(kind);
+                None
+            }
+            ToolbarAction::SelectPenGroupTool(kind) => {
+                self.select_pen_group_tool(kind);
+                None
+            }
             ToolbarAction::SelectArrowGroupTool(kind) => {
                 self.select_arrow_group_tool(kind);
                 None
@@ -488,6 +685,15 @@ impl CaptureSession {
             ToolbarAction::SelectTextGroupTool(kind) => {
                 self.select_text_group_tool(kind);
                 None
+            }
+            ToolbarAction::SelectSaveGroupMode(mode) => {
+                // 选中保存方式后同步记住为下次默认，并直接执行该保存动作，避免多点一次。
+                self.save_mode = mode;
+                self.toolbar_menu = ToolbarMenu::None;
+                match mode {
+                    SaveMode::SaveAs => self.confirm_save(),
+                    SaveMode::QuickSave => self.confirm_quick_save(),
+                }
             }
             ToolbarAction::Tool(kind) => {
                 self.toolbar_menu = ToolbarMenu::None;
@@ -519,11 +725,7 @@ impl CaptureSession {
                 self.toolbar_menu = ToolbarMenu::None;
                 self.selection.map(CaptureOutcome::RecordScreen)
             }
-            ToolbarAction::CopyText => {
-                self.toolbar_menu = ToolbarMenu::None;
-                self.confirm_copy_text()
-            }
-            ToolbarAction::Translate => {
+            ToolbarAction::Ocr | ToolbarAction::Translate => {
                 self.toolbar_menu = ToolbarMenu::None;
                 self.confirm_translate()
             }
@@ -534,6 +736,10 @@ impl CaptureSession {
             ToolbarAction::Save => {
                 self.toolbar_menu = ToolbarMenu::None;
                 self.confirm_save()
+            }
+            ToolbarAction::QuickSave => {
+                self.toolbar_menu = ToolbarMenu::None;
+                self.confirm_quick_save()
             }
             ToolbarAction::Copy => {
                 self.toolbar_menu = ToolbarMenu::None;

@@ -15,6 +15,7 @@ use tracing::{error, info};
 
 use crate::canvas::ToolKind;
 use crate::pin;
+use crate::session::FontPickerState;
 use crate::toast;
 
 use self::render::{
@@ -129,6 +130,9 @@ enum DragAction {
     Annotating {
         anchor_img: PhysicalPoint,
     },
+    ScrollingFontList {
+        grab_offset_y: i32,
+    },
 }
 
 /// 跨平台图像编辑会话状态（供 Slint 宿主驱动鼠键/滚轮/键盘事件与像素渲染）。
@@ -147,6 +151,7 @@ pub struct EditorSession {
     layout: EditorLayout,
     hovered: Option<EditorControl>,
     hovered_handle: Option<CropHandle>,
+    font_picker: Option<FontPickerState>,
     drag: DragAction,
     last_pointer: PhysicalPoint,
 }
@@ -176,6 +181,7 @@ impl EditorSession {
             layout,
             hovered: None,
             hovered_handle: None,
+            font_picker: None,
             drag: DragAction::Idle,
             last_pointer: PhysicalPoint::new(0, 0),
         }
@@ -206,6 +212,7 @@ impl EditorSession {
             layout,
             hovered: None,
             hovered_handle: None,
+            font_picker: None,
             drag: DragAction::Idle,
             last_pointer: PhysicalPoint::new(0, 0),
         }
@@ -218,6 +225,7 @@ impl EditorSession {
         self.cache = CompositeCache::default();
         self.hovered = None;
         self.hovered_handle = None;
+        self.font_picker = None;
         self.drag = DragAction::Idle;
         self.relayout();
         self.doc.viewport.fit_to_canvas(
@@ -257,6 +265,9 @@ impl EditorSession {
     }
 
     pub fn cursor(&self) -> EditorCursor {
+        if self.font_picker.is_some() && self.hovered == Some(EditorControl::StyleTextFont) {
+            return EditorCursor::IBeam;
+        }
         if self.hovered.is_some() {
             return EditorCursor::Hand;
         }
@@ -307,6 +318,9 @@ impl EditorSession {
             &mut self.cache,
             self.topmost,
             self.hovered,
+            self.font_picker.as_ref(),
+            self.last_pointer,
+            matches!(self.drag, DragAction::ScrollingFontList { .. }),
             scope,
         );
         self.chrome_dirty = false;
@@ -319,8 +333,20 @@ impl EditorSession {
         self.layout = if self.empty_mode {
             compute_empty_layout(self.width, self.height, self.scale)
         } else {
-            EditorLayout::compute(self.width, self.height, self.scale, &self.doc)
+            EditorLayout::compute_with_font_picker(
+                self.width,
+                self.height,
+                self.scale,
+                &self.doc,
+                self.font_picker.as_ref(),
+            )
         };
+    }
+
+    fn close_font_picker(&mut self) {
+        if self.font_picker.take().is_some() {
+            self.relayout();
+        }
     }
 
     fn sync_cut_confirm_button(&mut self) {
@@ -351,11 +377,7 @@ pub(crate) fn execute_export_action(action: EditorAction) {
             if let Err(err) = pin::spawn_pin_window(frame) {
                 error!("failed to pin edited image: {err}");
             } else {
-                toast::show_toast(
-                    "已贴图到桌面".into(),
-                    "可拖动、缩放或右键管理贴图".into(),
-                    None,
-                );
+                toast::show_pill_success("已贴图到桌面".into());
             }
         }
         EditorAction::Save(frame) => match save_png_with_dialog(WindowHandle::NONE, &frame) {
@@ -382,11 +404,7 @@ pub(crate) fn execute_export_action(action: EditorAction) {
                     height = frame.height(),
                     "copied edited image to clipboard"
                 );
-                toast::show_toast(
-                    "已复制到剪贴板".into(),
-                    format!("{} × {} 像素", frame.width(), frame.height()),
-                    None,
-                );
+                toast::show_pill_success("已复制到剪贴板".into());
             }
             Err(err) => error!("failed to copy edited image: {err}"),
         },

@@ -11,6 +11,7 @@ impl AppConfig {
         let mut out = String::new();
         out.push_str("# RustPin 配置文件\n");
         out.push_str(&format!("auto_save = {}\n", self.auto_save));
+        out.push_str(&format!("save_quick_mode = {}\n", self.save_quick_mode));
         out.push_str(&format!("save_dir = \"{}\"\n", escape_toml(&self.save_dir)));
         out.push_str(&format!(
             "save_name_template = \"{}\"\n",
@@ -31,6 +32,10 @@ impl AppConfig {
         out.push_str(&format!(
             "pin_double_click = \"{}\"\n",
             escape_toml(&self.pin_double_click)
+        ));
+        out.push_str(&format!(
+            "pin_top_edge_dock = \"{}\"\n",
+            escape_toml(&self.pin_top_edge_dock)
         ));
         out.push_str(&format!(
             "pin_default_topmost = {}\n",
@@ -94,6 +99,14 @@ impl AppConfig {
         }
         out.push_str(&format!("notify_on_startup = {}\n", self.notify_on_startup));
         out.push_str(&format!(
+            "notification_mode = \"{}\"\n",
+            escape_toml(&self.notification_mode)
+        ));
+        out.push_str(&format!(
+            "history_retention = \"{}\"\n",
+            escape_toml(&self.history_retention)
+        ));
+        out.push_str(&format!(
             "theme_mode = \"{}\"\n",
             escape_toml(&self.theme_mode)
         ));
@@ -106,19 +119,23 @@ impl AppConfig {
             "theme_surface = \"{}\"\n",
             escape_toml(&self.theme_surface)
         ));
+        let default_cfg = Self::default();
         out.push_str(&format!("toolbar_scale = {}\n", self.toolbar_scale));
         out.push_str(&format!(
             "toolbar_radius_style = \"{}\"\n",
             escape_toml(&self.toolbar_radius_style)
         ));
         out.push_str(&format!("toolbar_opacity = {}\n", self.toolbar_opacity));
+        // 仅写入与默认不同的工具栏顺序与隐藏集合，未修改项自动随默认配置生效。
         let norm_order = super::super::normalize_toolbar_order(&self.toolbar_order);
         let norm_hidden = super::super::normalize_toolbar_hidden(&self.toolbar_hidden, &norm_order);
-        out.push_str(&format!(
-            "toolbar_order = \"{}\"\n",
-            escape_toml(&norm_order.join(","))
-        ));
-        if !norm_hidden.is_empty() {
+        if norm_order != default_cfg.toolbar_order {
+            out.push_str(&format!(
+                "toolbar_order = \"{}\"\n",
+                escape_toml(&norm_order.join(","))
+            ));
+        }
+        if norm_hidden != default_cfg.toolbar_hidden {
             out.push_str(&format!(
                 "toolbar_hidden = \"{}\"\n",
                 escape_toml(&norm_hidden.join(","))
@@ -133,11 +150,13 @@ impl AppConfig {
             &self.record_toolbar_hidden,
             &rec_order,
         );
-        out.push_str(&format!(
-            "record_toolbar_order = \"{}\"\n",
-            escape_toml(&rec_order.join(","))
-        ));
-        if !rec_hidden.is_empty() {
+        if rec_order != default_cfg.record_toolbar_order {
+            out.push_str(&format!(
+                "record_toolbar_order = \"{}\"\n",
+                escape_toml(&rec_order.join(","))
+            ));
+        }
+        if rec_hidden != default_cfg.record_toolbar_hidden {
             out.push_str(&format!(
                 "record_toolbar_hidden = \"{}\"\n",
                 escape_toml(&rec_hidden.join(","))
@@ -152,11 +171,13 @@ impl AppConfig {
             &self.demo_toolbar_hidden,
             &demo_order,
         );
-        out.push_str(&format!(
-            "demo_toolbar_order = \"{}\"\n",
-            escape_toml(&demo_order.join(","))
-        ));
-        if !demo_hidden.is_empty() {
+        if demo_order != default_cfg.demo_toolbar_order {
+            out.push_str(&format!(
+                "demo_toolbar_order = \"{}\"\n",
+                escape_toml(&demo_order.join(","))
+            ));
+        }
+        if demo_hidden != default_cfg.demo_toolbar_hidden {
             out.push_str(&format!(
                 "demo_toolbar_hidden = \"{}\"\n",
                 escape_toml(&demo_hidden.join(","))
@@ -196,6 +217,13 @@ impl AppConfig {
                 escape_toml(&self.skipped_version)
             ));
         }
+        if !self.update_snoozed_version.is_empty() && self.update_snooze_until > 0 {
+            out.push_str(&format!(
+                "update_snoozed_version = \"{}\"\nupdate_snooze_until = {}\n",
+                escape_toml(&self.update_snoozed_version),
+                self.update_snooze_until
+            ));
+        }
         if !self.update_etag.is_empty() {
             out.push_str(&format!(
                 "update_etag = \"{}\"\n",
@@ -212,6 +240,7 @@ impl AppConfig {
             "show_shortcut_guide = {}\n",
             self.show_shortcut_guide
         ));
+        out.push_str(&format!("capture_cursor = {}\n", self.capture_cursor));
         out.push_str(&format!(
             "default_window_snap = {}\n",
             self.default_window_snap
@@ -232,62 +261,79 @@ impl AppConfig {
             self.record_show_input_hud
         ));
         out.push_str("shortcuts_v2 = true\n");
-        out.push_str(&format!(
-            "hotkey_capture = \"{}\"\n",
-            escape_toml(&self.hotkey_capture)
-        ));
-        out.push_str(&format!(
-            "hotkey_quick_copy = \"{}\"\n",
-            escape_toml(&self.hotkey_quick_copy)
-        ));
+        // 仅写入与默认值不同的全局快捷键（含用户主动清空为 "" 的项），未修改项自动随默认配置生效。
+        let global_hotkeys: [(&str, &str, &str); 13] = [
+            (
+                "hotkey_capture",
+                &self.hotkey_capture,
+                &default_cfg.hotkey_capture,
+            ),
+            (
+                "hotkey_quick_copy",
+                &self.hotkey_quick_copy,
+                &default_cfg.hotkey_quick_copy,
+            ),
+            (
+                "hotkey_delayed_capture",
+                &self.hotkey_delayed_capture,
+                &default_cfg.hotkey_delayed_capture,
+            ),
+            (
+                "hotkey_fullscreen",
+                &self.hotkey_fullscreen,
+                &default_cfg.hotkey_fullscreen,
+            ),
+            (
+                "hotkey_record",
+                &self.hotkey_record,
+                &default_cfg.hotkey_record,
+            ),
+            (
+                "hotkey_demo_canvas",
+                &self.hotkey_demo_canvas,
+                &default_cfg.hotkey_demo_canvas,
+            ),
+            (
+                "hotkey_image_editor",
+                &self.hotkey_image_editor,
+                &default_cfg.hotkey_image_editor,
+            ),
+            ("hotkey_pin", &self.hotkey_pin, &default_cfg.hotkey_pin),
+            (
+                "hotkey_toggle_pins",
+                &self.hotkey_toggle_pins,
+                &default_cfg.hotkey_toggle_pins,
+            ),
+            (
+                "hotkey_restore_pin",
+                &self.hotkey_restore_pin,
+                &default_cfg.hotkey_restore_pin,
+            ),
+            (
+                "hotkey_open_history",
+                &self.hotkey_open_history,
+                &default_cfg.hotkey_open_history,
+            ),
+            (
+                "hotkey_clipboard_popup",
+                &self.hotkey_clipboard_popup,
+                &default_cfg.hotkey_clipboard_popup,
+            ),
+            (
+                "hotkey_quick_translate",
+                &self.hotkey_quick_translate,
+                &default_cfg.hotkey_quick_translate,
+            ),
+        ];
         out.push_str(&format!(
             "delayed_capture_secs = {}\n",
             self.delayed_capture_secs
         ));
-        out.push_str(&format!(
-            "hotkey_delayed_capture = \"{}\"\n",
-            escape_toml(&self.hotkey_delayed_capture)
-        ));
-        out.push_str(&format!(
-            "hotkey_fullscreen = \"{}\"\n",
-            escape_toml(&self.hotkey_fullscreen)
-        ));
-        out.push_str(&format!(
-            "hotkey_record = \"{}\"\n",
-            escape_toml(&self.hotkey_record)
-        ));
-        out.push_str(&format!(
-            "hotkey_demo_canvas = \"{}\"\n",
-            escape_toml(&self.hotkey_demo_canvas)
-        ));
-        out.push_str(&format!(
-            "hotkey_image_editor = \"{}\"\n",
-            escape_toml(&self.hotkey_image_editor)
-        ));
-        out.push_str(&format!(
-            "hotkey_pin = \"{}\"\n",
-            escape_toml(&self.hotkey_pin)
-        ));
-        out.push_str(&format!(
-            "hotkey_toggle_pins = \"{}\"\n",
-            escape_toml(&self.hotkey_toggle_pins)
-        ));
-        out.push_str(&format!(
-            "hotkey_restore_pin = \"{}\"\n",
-            escape_toml(&self.hotkey_restore_pin)
-        ));
-        out.push_str(&format!(
-            "hotkey_open_history = \"{}\"\n",
-            escape_toml(&self.hotkey_open_history)
-        ));
-        out.push_str(&format!(
-            "hotkey_clipboard_popup = \"{}\"\n",
-            escape_toml(&self.hotkey_clipboard_popup)
-        ));
-        out.push_str(&format!(
-            "hotkey_quick_translate = \"{}\"\n",
-            escape_toml(&self.hotkey_quick_translate)
-        ));
+        for (key, value, default_value) in global_hotkeys {
+            if value != default_value {
+                out.push_str(&format!("{key} = \"{}\"\n", escape_toml(value)));
+            }
+        }
         if !self.recent_colors.is_empty() {
             out.push_str(&format!(
                 "recent_colors = \"{}\"\n",
@@ -331,6 +377,10 @@ impl AppConfig {
             arrow_style_key(a.arrow_style)
         ));
         out.push_str(&format!("anno_text_size = {}\n", a.text_size));
+        out.push_str(&format!(
+            "anno_text_font = \"{}\"\n",
+            escape_toml(&a.text_font)
+        ));
         out.push_str(&format!("anno_text_bold = {}\n", a.text_bold));
         out.push_str(&format!("anno_text_italic = {}\n", a.text_italic));
         out.push_str(&format!("anno_text_outline = {}\n", a.text_outline));
@@ -383,31 +433,99 @@ impl AppConfig {
             "anno_text_group_watermark = {}\n",
             a.text_group_watermark
         ));
-        let sc = &self.sys_shortcuts;
         out.push_str(&format!(
-            "\n[system_shortcuts]\ncopy = \"{}\"\nsave = \"{}\"\nundo = \"{}\"\nredo = \"{}\"\npin = \"{}\"\nselect_all = \"{}\"\ntoggle_snap = \"{}\"\nrestore_selection = \"{}\"\nrepeat_selection = \"{}\"\nruler = \"{}\"\ncopy_color = \"{}\"\ntranslate = \"{}\"\nlong_screenshot = \"{}\"\nrecord_selection = \"{}\"\ntoggle_whiteboard = \"{}\"\nrec_toggle = \"{}\"\nrec_pause = \"{}\"\nrec_system_audio = \"{}\"\nrec_mic_audio = \"{}\"\nrec_annotate = \"{}\"\nrec_hud = \"{}\"\n",
-            escape_toml(&sc.copy),
-            escape_toml(&sc.save),
-            escape_toml(&sc.undo),
-            escape_toml(&sc.redo),
-            escape_toml(&sc.pin),
-            escape_toml(&sc.select_all),
-            escape_toml(&sc.toggle_snap),
-            escape_toml(&sc.restore_selection),
-            escape_toml(&sc.repeat_selection),
-            escape_toml(&sc.ruler),
-            escape_toml(&sc.copy_color),
-            escape_toml(&sc.translate),
-            escape_toml(&sc.long_screenshot),
-            escape_toml(&sc.record_selection),
-            escape_toml(&sc.toggle_whiteboard),
-            escape_toml(&sc.rec_toggle),
-            escape_toml(&sc.rec_pause),
-            escape_toml(&sc.rec_system_audio),
-            escape_toml(&sc.rec_mic_audio),
-            escape_toml(&sc.rec_annotate),
-            escape_toml(&sc.rec_hud),
+            "anno_shape_group_spotlight = {}\n",
+            a.shape_group_spotlight
         ));
+        out.push_str(&format!(
+            "anno_pen_group_highlighter = {}\n",
+            a.pen_group_highlighter
+        ));
+        out.push_str(&format!(
+            "anno_spotlight_opacity = {}\n",
+            a.spotlight_opacity
+        ));
+        out.push_str(&format!(
+            "anno_spotlight_outlined = {}\n",
+            a.spotlight_outlined
+        ));
+        out.push_str(&format!(
+            "anno_highlighter_color = \"{}\"\n",
+            format_hex_rgb(a.highlighter_color)
+        ));
+        out.push_str(&format!(
+            "anno_highlighter_mode = \"{}\"\n",
+            stroke_mode_key(a.highlighter_mode)
+        ));
+        out.push_str(&format!(
+            "anno_highlighter_blend = \"{}\"\n",
+            match a.highlighter_blend {
+                crate::canvas::BlendMode::Multiply => "multiply",
+                crate::canvas::BlendMode::Normal => "normal",
+            }
+        ));
+        out.push_str(&format!(
+            "anno_highlighter_thickness = {}\n",
+            a.highlighter_thickness
+        ));
+        let sc = &self.sys_shortcuts;
+        let dsc = &default_cfg.sys_shortcuts;
+        // 仅写入与默认值不同的系统快捷键（含用户主动清空为 "" 的项）；全部为默认时省略整个分表。
+        let sys_hotkeys: [(&str, &str, &str); 23] = [
+            ("copy", &sc.copy, &dsc.copy),
+            ("save", &sc.save, &dsc.save),
+            ("undo", &sc.undo, &dsc.undo),
+            ("redo", &sc.redo, &dsc.redo),
+            ("select_all", &sc.select_all, &dsc.select_all),
+            ("pin_dock", &sc.pin_dock, &dsc.pin_dock),
+            ("toggle_snap", &sc.toggle_snap, &dsc.toggle_snap),
+            (
+                "restore_selection",
+                &sc.restore_selection,
+                &dsc.restore_selection,
+            ),
+            (
+                "repeat_selection",
+                &sc.repeat_selection,
+                &dsc.repeat_selection,
+            ),
+            ("ruler", &sc.ruler, &dsc.ruler),
+            ("copy_color", &sc.copy_color, &dsc.copy_color),
+            ("ocr", &sc.ocr, &dsc.ocr),
+            ("translate", &sc.translate, &dsc.translate),
+            ("long_screenshot", &sc.long_screenshot, &dsc.long_screenshot),
+            (
+                "record_selection",
+                &sc.record_selection,
+                &dsc.record_selection,
+            ),
+            (
+                "toggle_whiteboard",
+                &sc.toggle_whiteboard,
+                &dsc.toggle_whiteboard,
+            ),
+            ("toggle_cursor", &sc.toggle_cursor, &dsc.toggle_cursor),
+            ("rec_toggle", &sc.rec_toggle, &dsc.rec_toggle),
+            ("rec_pause", &sc.rec_pause, &dsc.rec_pause),
+            (
+                "rec_system_audio",
+                &sc.rec_system_audio,
+                &dsc.rec_system_audio,
+            ),
+            ("rec_mic_audio", &sc.rec_mic_audio, &dsc.rec_mic_audio),
+            ("rec_annotate", &sc.rec_annotate, &dsc.rec_annotate),
+            ("rec_hud", &sc.rec_hud, &dsc.rec_hud),
+        ];
+        let mut sys_section = String::new();
+        for (key, value, default_value) in sys_hotkeys {
+            if value != default_value {
+                sys_section.push_str(&format!("{key} = \"{}\"\n", escape_toml(value)));
+            }
+        }
+        if !sys_section.is_empty() {
+            out.push_str("\n[system_shortcuts]\n");
+            out.push_str(&sys_section);
+        }
         out.push_str(&format!(
             "\n[translation]\nprovider = \"{}\"\ntarget_lang = \"{}\"\n",
             escape_toml(&self.translation_provider),

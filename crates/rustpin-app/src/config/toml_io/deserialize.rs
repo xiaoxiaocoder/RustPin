@@ -17,6 +17,7 @@ impl AppConfig {
         let mut cfg = Self::default();
         let mut has_interval = false;
         let mut shortcuts_v2 = false;
+        let mut has_sys_ocr = false;
         let mut record_order_had_legacy_style = false;
         let mut has_save_name_template = false;
         let mut legacy_file_prefix: Option<String> = None;
@@ -38,6 +39,9 @@ impl AppConfig {
             let key = k.trim();
             let val = v.trim();
             if apply_system_shortcuts_table_value(&mut cfg, &table, key, val) {
+                if key == "ocr" {
+                    has_sys_ocr = true;
+                }
                 continue;
             }
             if apply_translation_table_value(&mut cfg, &table, key, val) {
@@ -47,6 +51,11 @@ impl AppConfig {
                 "auto_save" => {
                     if let Ok(b) = val.parse::<bool>() {
                         cfg.auto_save = b;
+                    }
+                }
+                "save_quick_mode" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.save_quick_mode = b;
                     }
                 }
                 "auto_start" => {
@@ -67,9 +76,26 @@ impl AppConfig {
                         cfg.notify_on_startup = b;
                     }
                 }
+                "notification_mode" => {
+                    cfg.notification_mode =
+                        crate::config::NotificationMode::from_key(&unescape_toml(val))
+                            .as_key()
+                            .into();
+                }
+                "history_retention" => {
+                    cfg.history_retention =
+                        crate::config::HistoryRetention::from_key(&unescape_toml(val))
+                            .as_key()
+                            .into();
+                }
                 "show_shortcut_guide" => {
                     if let Ok(b) = val.parse::<bool>() {
                         cfg.show_shortcut_guide = b;
+                    }
+                }
+                "capture_cursor" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.capture_cursor = b;
                     }
                 }
                 "default_window_snap" => {
@@ -158,8 +184,17 @@ impl AppConfig {
                 }
                 "pin_double_click" => {
                     let s = unescape_toml(val);
-                    if matches!(s.as_str(), "close" | "reset" | "none") {
+                    if matches!(
+                        s.as_str(),
+                        "none" | "dock" | "copy" | "copy_and_close" | "close"
+                    ) {
                         cfg.pin_double_click = s;
+                    }
+                }
+                "pin_top_edge_dock" => {
+                    let s = unescape_toml(val);
+                    if matches!(s.as_str(), "none" | "snap") {
+                        cfg.pin_top_edge_dock = s;
                     }
                 }
                 "pin_default_topmost" => {
@@ -314,7 +349,7 @@ impl AppConfig {
                 }
                 "update_source" => {
                     let s = unescape_toml(val);
-                    if matches!(s.as_str(), "auto" | "cnb" | "github") {
+                    if matches!(s.as_str(), "auto" | "cnb" | "github" | "atomgit") {
                         cfg.update_source = if s == "auto" { "cnb".into() } else { s };
                     }
                 }
@@ -333,6 +368,8 @@ impl AppConfig {
                 }
                 "last_check_time" => cfg.last_check_time = val.parse().unwrap_or(0),
                 "skipped_version" => cfg.skipped_version = unescape_toml(val),
+                "update_snoozed_version" => cfg.update_snoozed_version = unescape_toml(val),
+                "update_snooze_until" => cfg.update_snooze_until = val.parse().unwrap_or(0),
                 "update_etag" => cfg.update_etag = unescape_toml(val),
                 "update_retry_at" => cfg.update_retry_at = val.parse().unwrap_or(0),
                 "update_failures" => cfg.update_failures = val.parse::<u8>().unwrap_or(0).min(3),
@@ -494,6 +531,9 @@ impl AppConfig {
                         cfg.annotation.text_size = n.clamp(12, 80);
                     }
                 }
+                "anno_text_font" => {
+                    cfg.annotation.text_font = unescape_toml(val);
+                }
                 "anno_text_bold" => {
                     if let Ok(b) = val.parse::<bool>() {
                         cfg.annotation.text_bold = b;
@@ -584,6 +624,45 @@ impl AppConfig {
                         cfg.annotation.text_group_watermark = b;
                     }
                 }
+                "anno_shape_group_spotlight" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.annotation.shape_group_spotlight = b;
+                    }
+                }
+                "anno_pen_group_highlighter" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.annotation.pen_group_highlighter = b;
+                    }
+                }
+                "anno_spotlight_opacity" => {
+                    if let Ok(n) = val.parse::<u8>() {
+                        cfg.annotation.spotlight_opacity = n.clamp(10, 95);
+                    }
+                }
+                "anno_spotlight_outlined" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.annotation.spotlight_outlined = b;
+                    }
+                }
+                "anno_highlighter_color" => {
+                    if let Some(c) = parse_theme_color(&unescape_toml(val)) {
+                        cfg.annotation.highlighter_color = c;
+                    }
+                }
+                "anno_highlighter_mode" => {
+                    cfg.annotation.highlighter_mode = parse_stroke_mode(&unescape_toml(val));
+                }
+                "anno_highlighter_blend" => {
+                    cfg.annotation.highlighter_blend = match val.trim_matches('"') {
+                        "normal" => crate::canvas::BlendMode::Normal,
+                        _ => crate::canvas::BlendMode::Multiply,
+                    };
+                }
+                "anno_highlighter_thickness" => {
+                    if let Ok(n) = val.parse::<u32>() {
+                        cfg.annotation.highlighter_thickness = n.clamp(4, 100);
+                    }
+                }
                 _ => {}
             }
         }
@@ -609,6 +688,13 @@ impl AppConfig {
             if cfg.hotkey_toggle_pins.trim().is_empty() {
                 cfg.hotkey_toggle_pins = DEFAULT_TOGGLE_PINS_HOTKEY.into();
             }
+        }
+        // 旧配置无 ocr 字段且用户已把默认 O 绑给其他互斥操作时置空，避免升级后冲突。
+        if !has_sys_ocr
+            && super::super::find_shortcut_conflict(&cfg, "sys_ocr", &cfg.sys_shortcuts.ocr)
+                .is_some()
+        {
+            cfg.sys_shortcuts.ocr.clear();
         }
         cfg.toolbar_order = super::super::normalize_toolbar_order(&cfg.toolbar_order);
         cfg.toolbar_hidden =
@@ -664,20 +750,26 @@ fn apply_system_shortcuts_table_value(
     let sc = &mut cfg.sys_shortcuts;
     match key {
         "copy" => sc.copy = value,
+        "pin_dock" => sc.pin_dock = value,
+        // 已移除独立 copy_text 系统快捷键，静默忽略以兼容旧配置
+        "copy_text" => {}
         "save" => sc.save = value,
         "undo" => sc.undo = value,
         "redo" => sc.redo = value,
-        "pin" => sc.pin = value,
+        // 旧版独立选区贴图快捷键已合并至全局 hotkey_pin（默认 F3），静默忽略以兼容旧配置
+        "pin" => {}
         "select_all" => sc.select_all = value,
         "toggle_snap" => sc.toggle_snap = value,
         "restore_selection" => sc.restore_selection = value,
         "repeat_selection" => sc.repeat_selection = value,
         "ruler" => sc.ruler = value,
         "copy_color" => sc.copy_color = value,
+        "ocr" => sc.ocr = value,
         "translate" => sc.translate = value,
         "long_screenshot" => sc.long_screenshot = value,
         "record_selection" => sc.record_selection = value,
         "toggle_whiteboard" => sc.toggle_whiteboard = value,
+        "toggle_cursor" => sc.toggle_cursor = value,
         "rec_toggle" => sc.rec_toggle = value,
         "rec_pause" => sc.rec_pause = value,
         "rec_system_audio" => sc.rec_system_audio = value,

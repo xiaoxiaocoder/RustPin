@@ -2,7 +2,10 @@ import { Palette, ToolbarSpec, TooltipHost } from "theme.slint";
 import { ActionButton, NavItem, Tag } from "components/common.slint";
 import { SelectOption } from "components/inputs.slint";
 import { SystemPage } from "pages/system_page.slint";
-import { AppearancePage, ToolbarSlotItem } from "pages/appearance/appearance_page.slint";
+import {
+    AppearancePage,
+    ToolbarSlotItem,
+} from "pages/appearance/appearance_page.slint";
 import { SavePage } from "pages/save_page.slint";
 import { OcrPage } from "pages/ocr_page.slint";
 import { TranslatePage } from "pages/translate_page.slint";
@@ -27,6 +30,7 @@ import {
 } from "components/quick_translate/quick_translate_chat.slint";
 import { RecordResultWindow } from "windows/record_result_window.slint";
 import { PinWindow } from "windows/pin_window.slint";
+import { PinDockTabItem, PinDockWindow } from "floating/pin_dock.slint";
 import { PinMenuWindow } from "floating/pin_menu.slint";
 import {
     RecordBarSlot,
@@ -61,6 +65,8 @@ export {
     TranslateSessionItem,
     RecordResultWindow,
     PinWindow,
+    PinDockTabItem,
+    PinDockWindow,
     PinMenuWindow,
     RecordBarSlot,
     RecordBarWindow,
@@ -94,8 +100,13 @@ export component SettingsWindow inherits Window {
     in-out property <int> active-tab: 0; // 0系统 1外观 2保存 3OCR 4翻译 5快捷键 6历史记录 7关于
     changed active-tab => {
         TooltipHost.visible = false;
+        self.notice-text = "";
+        self.notice-is-error = false;
         if self.active-tab != 5 && self.recording-target != "" {
             self.cancel-hotkey-record();
+        }
+        if self.active-tab != 7 {
+            self.update-details-open = false;
         }
     }
     in-out property <string> app-version: "v1.0.0";
@@ -119,12 +130,12 @@ export component SettingsWindow inherits Window {
     property <image> current-app-icon: root.app-icon-key == "custom" && root.has-custom-icon
         ? root.icon-custom-preview
         : (root.app-icon-key == "stack"
-            ? @image-url("@/assets/app_icons/stack.svg")
-            : (root.app-icon-key == "r_blue"
-                ? @image-url("@/assets/app_icons/r_rustpin.svg")
-                : (Palette.dark
-                    ? @image-url("@/assets/app_icons/default_dark.svg")
-                    : @image-url("@/assets/icon.svg"))));
+        ? @image-url("@/assets/app_icons/stack.svg")
+        : (root.app-icon-key == "r_blue"
+        ? @image-url("@/assets/app_icons/r_rustpin.svg")
+        : (Palette.dark
+        ? @image-url("@/assets/app_icons/default_dark.svg")
+        : @image-url("@/assets/icon.svg"))));
     in-out property <string> pin-border-color: "";
     in-out property <string> pin-border-color-input: "#2589FF";
     in-out property <float> pin-border-hue: 212.0;
@@ -146,7 +157,11 @@ export component SettingsWindow inherits Window {
     in-out property <bool> run-as-admin-elevated: false;
     in-out property <string> run-as-admin-desc: "";
     in-out property <bool> notify-on-startup: true;
+    in-out property <int> notification-mode-index: 2;
     in-out property <bool> show-shortcut-guide: true;
+    in-out property <bool> capture-cursor: false;
+    in-out property <int> pin-double-click-index: 4;
+    in-out property <int> pin-top-edge-dock-index: 0;
     in-out property <string> data-dir-display: "";
 
     // 保存
@@ -223,6 +238,7 @@ export component SettingsWindow inherits Window {
     in-out property <[HistoryItem]> history-items: [];
     in-out property <int> history-category-index: 0;
     in-out property <int> history-time-range-index: 0;
+    in-out property <int> history-retention-index: 2;
     in-out property <string> history-search-text: "";
     in-out property <int> history-selected-index: -1;
     in-out property <int> history-total-count: 0;
@@ -237,6 +253,12 @@ export component SettingsWindow inherits Window {
     in-out property <bool> update-busy: false;
     in-out property <bool> update-downloading: false;
     in-out property <bool> update-ready-to-install: false;
+    in-out property <bool> update-details-open: false;
+    in-out property <bool> update-failed: false;
+    in-out property <string> update-latest-version: "";
+    in-out property <string> update-pub-date: "";
+    in-out property <string> update-source-label: "";
+    in-out property <string> update-notes-text: "";
     in-out property <float> update-progress: 0.0;
     in-out property <string> update-progress-text: "";
     in-out property <string> update-button-label: "检查更新";
@@ -248,6 +270,7 @@ export component SettingsWindow inherits Window {
     callback config-bool-changed(string, bool);
     callback config-index-changed(string, int);
     callback config-string-changed(string, string);
+    callback preview-notification();
     callback accent-selected(string);
     callback accent-hsv-changed(float, float, float);
     callback app-icon-selected(string);
@@ -298,6 +321,9 @@ export component SettingsWindow inherits Window {
     callback qt-sub-tab-changed(int);
     callback reset-defaults-clicked();
     callback check-update-clicked();
+    callback skip-update-clicked();
+    callback switch-update-source-and-retry();
+    callback open-update-release-page();
     callback open-external-link(string);
     callback start-hotkey-record(string);
     callback cancel-hotkey-record();
@@ -306,6 +332,7 @@ export component SettingsWindow inherits Window {
     callback reset-shortcuts-tab(int);
     callback history-category-changed(int);
     callback history-time-range-changed(int);
+    callback history-retention-changed(int);
     callback history-search-changed(string);
     callback history-activate-item(int);
     callback history-pin-item(int);
@@ -362,7 +389,7 @@ export component SettingsWindow inherits Window {
                     }
 
                     Text {
-                        text: "配置中心";
+                        text: "设置";
                         font-size: 12px;
                         color: Palette.text-muted;
                     }
@@ -526,15 +553,6 @@ export component SettingsWindow inherits Window {
                 color: Palette.text-primary;
             }
 
-            if notice-text != "": Tag {
-                x: parent.width - self.width;
-                y: 4px;
-                text: root.notice-text;
-                bg: notice-is-error ? Palette.danger.with-alpha(0.14) : Palette.bg-tag-blue;
-                fg: notice-is-error ? Palette.danger : Palette.text-accent;
-                font-px: 12px;
-            }
-
             Rectangle {
                 x: 0px;
                 y: 33px;
@@ -563,8 +581,14 @@ export component SettingsWindow inherits Window {
                 run-as-admin-elevated <=> root.run-as-admin-elevated;
                 run-as-admin-desc <=> root.run-as-admin-desc;
                 notify-on-startup <=> root.notify-on-startup;
+                notification-mode-index <=> root.notification-mode-index;
                 show-shortcut-guide <=> root.show-shortcut-guide;
+                capture-cursor <=> root.capture-cursor;
+                pin-double-click-index <=> root.pin-double-click-index;
+                pin-top-edge-dock-index <=> root.pin-top-edge-dock-index;
                 config-bool-changed(k, v) => { root.config-bool-changed(k, v); }
+                config-index-changed(k, v) => { root.config-index-changed(k, v); }
+                preview-notification => { root.preview-notification(); }
             }
 
             if active-tab == 1: AppearancePage {
@@ -739,6 +763,7 @@ export component SettingsWindow inherits Window {
                 items <=> root.history-items;
                 category-index <=> root.history-category-index;
                 time-range-index <=> root.history-time-range-index;
+                retention-index <=> root.history-retention-index;
                 search-text <=> root.history-search-text;
                 selected-index <=> root.history-selected-index;
                 total-count <=> root.history-total-count;
@@ -748,6 +773,7 @@ export component SettingsWindow inherits Window {
                 clear-confirm-open <=> root.history-clear-confirm-open;
                 category-changed(idx) => { root.history-category-changed(idx); }
                 time-range-changed(idx) => { root.history-time-range-changed(idx); }
+                retention-changed(idx) => { root.history-retention-changed(idx); }
                 search-changed(s) => { root.history-search-changed(s); }
                 activate-item(idx) => { root.history-activate-item(idx); }
                 pin-item(idx) => { root.history-pin-item(idx); }
@@ -771,6 +797,13 @@ export component SettingsWindow inherits Window {
                 update-status-color <=> root.update-status-color;
                 update-busy <=> root.update-busy;
                 update-downloading <=> root.update-downloading;
+                update-ready-to-install <=> root.update-ready-to-install;
+                update-details-open <=> root.update-details-open;
+                update-failed <=> root.update-failed;
+                update-latest-version <=> root.update-latest-version;
+                update-pub-date <=> root.update-pub-date;
+                update-source-label <=> root.update-source-label;
+                update-notes-text <=> root.update-notes-text;
                 update-progress <=> root.update-progress;
                 update-progress-text <=> root.update-progress-text;
                 update-button-label <=> root.update-button-label;
@@ -779,11 +812,68 @@ export component SettingsWindow inherits Window {
                 config-index-changed(k, idx) => { root.config-index-changed(k, idx); }
                 copy-env-info => { root.copy-env-info(); }
                 check-update-clicked => { root.check-update-clicked(); }
+                skip-update-clicked => { root.skip-update-clicked(); }
+                switch-update-source-and-retry => { root.switch-update-source-and-retry(); }
+                open-update-release-page => { root.open-update-release-page(); }
                 open-external-link(kind) => { root.open-external-link(kind); }
                 import-config => { root.import-config(); }
                 export-config => { root.export-config(); }
                 browse-data-dir => { root.browse-data-dir(); }
                 open-logs-dir => { root.open-logs-dir(); }
+            }
+        }
+
+        // 底部居中轻量反馈胶囊（仅用于错误/冲突与显式动作结果，自动定时消失，切页即隐藏）
+        if notice-text != "": Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: parent.height - self.height - 18px;
+            width: min(parent.width - 48px, notice-row.preferred-width + 26px);
+            height: 34px;
+            border-radius: 17px;
+            background: Palette.dark ? #1e2430f2 : #fffffff7;
+            border-width: 1px;
+            border-color: root.notice-is-error ? Palette.danger.with-alpha(0.45) : Palette.border-control;
+            drop-shadow-blur: 14px;
+            drop-shadow-offset-y: 3px;
+            drop-shadow-color: Palette.dark ? #00000066 : #0f172a1f;
+            z: 80;
+
+            notice-row := HorizontalLayout {
+                alignment: center;
+                spacing: 7px;
+
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 16px;
+                    height: 16px;
+                    border-radius: 8px;
+                    background: root.notice-is-error
+                        ? Palette.danger.with-alpha(0.16)
+                        : Palette.success.with-alpha(0.16);
+
+                    Image {
+                        width: 10px;
+                        height: 10px;
+                        source: root.notice-is-error
+                            ? @image-url("@/assets/icons/x.svg")
+                            : @image-url("@/assets/icons/check.svg");
+                        colorize: root.notice-is-error
+                            ? (Palette.dark ? #f87171 : #dc2626)
+                            : (Palette.dark ? #4ade80 : #16a34a);
+                        image-fit: contain;
+                    }
+                }
+
+                Text {
+                    text: root.notice-text;
+                    font-size: 12.5px;
+                    font-weight: 500;
+                    color: root.notice-is-error
+                        ? (Palette.dark ? #fca5a5 : #b91c1c)
+                        : Palette.text-primary;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
             }
         }
     }

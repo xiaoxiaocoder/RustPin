@@ -3,6 +3,122 @@
 use rustpin_core::Rgba;
 
 use crate::canvas::{ArrowStyle, LineStyle, MosaicEffect, ShapeKind, StepFormat, StrokeMode};
+
+/// 常规成功/完成通知方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum NotificationMode {
+    /// 静默通知：不展示常规成功/完成提示。
+    Silent = 0,
+    /// 轻量通知：临时将系统托盘图标替换为居中翠绿对勾。
+    IconCheck = 1,
+    /// 弹窗通知：保留原有顶部胶囊、右下角卡片与启动托盘气泡（默认，兼容旧版本）。
+    #[default]
+    Popup = 2,
+}
+
+impl NotificationMode {
+    pub const fn as_key(self) -> &'static str {
+        match self {
+            Self::Silent => "silent",
+            Self::IconCheck => "icon_check",
+            Self::Popup => "popup",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Self {
+        match s.trim() {
+            "silent" => Self::Silent,
+            "icon_check" => Self::IconCheck,
+            _ => Self::Popup,
+        }
+    }
+
+    pub const fn to_index(self) -> i32 {
+        self as i32
+    }
+
+    pub const fn from_index(idx: i32) -> Self {
+        match idx {
+            0 => Self::Silent,
+            1 => Self::IconCheck,
+            _ => Self::Popup,
+        }
+    }
+
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::Silent,
+            1 => Self::IconCheck,
+            _ => Self::Popup,
+        }
+    }
+
+    pub const fn as_u8(self) -> u8 {
+        self as u8
+    }
+}
+
+/// 历史记录自动保留时长。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum HistoryRetention {
+    /// 保留最近 7 天。
+    Days7 = 0,
+    /// 保留最近 30 天。
+    Days30 = 1,
+    /// 永久保留（不按时间自动清理，默认兼容旧版本）。
+    #[default]
+    Forever = 2,
+}
+
+impl HistoryRetention {
+    pub const fn as_key(self) -> &'static str {
+        match self {
+            Self::Days7 => "7d",
+            Self::Days30 => "30d",
+            Self::Forever => "forever",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Self {
+        match s.trim() {
+            "7d" => Self::Days7,
+            "30d" => Self::Days30,
+            _ => Self::Forever,
+        }
+    }
+
+    pub const fn to_index(self) -> i32 {
+        self as i32
+    }
+
+    pub const fn from_index(idx: i32) -> Self {
+        match idx {
+            0 => Self::Days7,
+            1 => Self::Days30,
+            _ => Self::Forever,
+        }
+    }
+
+    /// 返回保留天数；`Forever` 返回 `None`。
+    pub const fn days(self) -> Option<u64> {
+        match self {
+            Self::Days7 => Some(7),
+            Self::Days30 => Some(30),
+            Self::Forever => None,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Days7 => "7天",
+            Self::Days30 => "30天",
+            Self::Forever => "永久",
+        }
+    }
+}
+
 pub(super) fn escape_toml(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
@@ -155,5 +271,38 @@ pub(super) fn parse_mosaic_effect(s: &str) -> MosaicEffect {
     match s {
         "blur" => MosaicEffect::Blur,
         _ => MosaicEffect::Pixelate,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notification_mode_key_and_index_roundtrip() {
+        assert_eq!(NotificationMode::default(), NotificationMode::Popup);
+        assert_eq!(
+            NotificationMode::from_key("silent"),
+            NotificationMode::Silent
+        );
+        assert_eq!(
+            NotificationMode::from_key("icon_check"),
+            NotificationMode::IconCheck
+        );
+        assert_eq!(NotificationMode::from_key("popup"), NotificationMode::Popup);
+        assert_eq!(
+            NotificationMode::from_key("unknown"),
+            NotificationMode::Popup
+        );
+
+        for mode in [
+            NotificationMode::Silent,
+            NotificationMode::IconCheck,
+            NotificationMode::Popup,
+        ] {
+            assert_eq!(NotificationMode::from_key(mode.as_key()), mode);
+            assert_eq!(NotificationMode::from_index(mode.to_index()), mode);
+            assert_eq!(NotificationMode::from_u8(mode.as_u8()), mode);
+        }
     }
 }

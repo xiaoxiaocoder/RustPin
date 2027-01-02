@@ -3,8 +3,7 @@
 use std::sync::atomic::Ordering;
 
 use rustpin_platform::{
-    format_hotkey, format_hotkey_display, format_mouse_hotkey, format_system_hotkey,
-    HotkeyCaptureEvent,
+    format_hotkey, format_mouse_hotkey, format_system_hotkey, HotkeyCaptureEvent,
 };
 use slint::ComponentHandle;
 
@@ -15,8 +14,8 @@ use super::callbacks::{
     bind_shortcuts_and_update_callbacks,
 };
 use crate::settings_ui::bridge::{
-    controller_bus, request_save, ControllerMsg, SettingsWindow, HISTORY_OPEN, IS_OPEN,
-    RECORDING_HOTKEY, SLINT_CTX,
+    controller_bus, request_save, schedule_apply_settings_window_chrome, ControllerMsg,
+    SettingsWindow, HISTORY_OPEN, IS_OPEN, RECORDING_HOTKEY, SLINT_CTX,
 };
 use crate::settings_ui::hosts::history::{bind_history_callbacks, sync_history_page_for_win};
 use crate::settings_ui::settings::settings_helpers::{
@@ -104,7 +103,7 @@ pub(in crate::settings_ui) fn ensure_settings_window(
     }
 
     // 绑定历史记录页回调（与设置中心统一宿主，不再单独创建 HistoryWindow）
-    bind_history_callbacks(&win);
+    bind_history_callbacks(&win, &state);
     if initial_tab == crate::settings_ui::TAB_HISTORY {
         HISTORY_OPEN.store(true, Ordering::SeqCst);
         sync_history_page_for_win(&win, true);
@@ -123,6 +122,8 @@ pub(in crate::settings_ui) fn ensure_settings_window(
         });
         return Err(format!("显示 SettingsWindow 失败: {err}"));
     }
+    // `winit` 在 `about_to_wait` 才真正创建 HWND 并写入 `settings.slint` 默认图标，延后补刷自定义图标与深浅标题栏。
+    schedule_apply_settings_window_chrome(0);
     Ok(win)
 }
 
@@ -171,8 +172,6 @@ pub(in crate::settings_ui) fn apply_captured_hotkey_event(
                 request_save(cloned.clone());
                 win.set_recording_target("".into());
                 sync_shortcuts_to_ui(win, &cloned);
-                win.set_notice_text("已清空快捷键".into());
-                win.set_notice_is_error(false);
             } else {
                 win.set_recording_target("".into());
             }
@@ -196,8 +195,11 @@ pub(in crate::settings_ui) fn apply_captured_hotkey_event(
                 format_system_hotkey(ctrl, alt, shift, vk)
             };
             let Some(spec) = formatted else {
-                win.set_notice_text("需搭配 Ctrl/Alt/Shift，或使用功能键 / 鼠标键".into());
-                win.set_notice_is_error(true);
+                crate::settings_ui::bridge::show_settings_notice(
+                    win,
+                    "需搭配 Ctrl/Alt/Shift，或使用功能键 / 鼠标键",
+                    true,
+                );
                 return;
             };
             spec
@@ -205,8 +207,11 @@ pub(in crate::settings_ui) fn apply_captured_hotkey_event(
     };
 
     if let Some(conflict_label) = find_shortcut_conflict(&state.borrow(), &target, &combo) {
-        win.set_notice_text(format!("与「{conflict_label}」冲突，请更换按键").into());
-        win.set_notice_is_error(true);
+        crate::settings_ui::bridge::show_settings_notice(
+            win,
+            format!("与「{conflict_label}」冲突，请更换按键"),
+            true,
+        );
         return;
     }
 
@@ -220,7 +225,4 @@ pub(in crate::settings_ui) fn apply_captured_hotkey_event(
     request_save(cloned.clone());
     win.set_recording_target("".into());
     sync_shortcuts_to_ui(win, &cloned);
-    let display = format_hotkey_display(&combo);
-    win.set_notice_text(format!("已设置为 {display}").into());
-    win.set_notice_is_error(false);
 }

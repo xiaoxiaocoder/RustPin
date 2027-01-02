@@ -3,19 +3,17 @@
 use std::sync::{Arc, Mutex};
 
 use rustpin_core::{PhysicalPoint, PhysicalRect};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BeginPaint, BitBlt, EndPaint, PAINTSTRUCT, SRCCOPY};
-use windows::Win32::UI::Input::Ime::{
-    ImmGetContext, ImmReleaseContext, ImmSetCompositionWindow, CFS_POINT, COMPOSITIONFORM,
-};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL, VK_MENU, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, HTCLIENT, WM_CAPTURECHANGED, WM_CHAR, WM_ERASEBKGND, WM_HOTKEY,
-    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN, WM_XBUTTONDOWN,
+    WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS,
+    WM_SYSKEYDOWN, WM_XBUTTONDOWN,
 };
 
 use super::refresh::stop_live_refresh;
@@ -277,24 +275,30 @@ pub(super) unsafe extern "system" fn overlay_wnd_proc(
             apply_overlay_effects(id, effects);
             LRESULT(0)
         }
+        WM_IME_SETCONTEXT => {
+            // 非文字输入态清空 ISC_SHOWUI* 标志，避免第三方/微软输入法显示状态条或候选框。
+            let next_lparam = if is_overlay_ime_enabled(hwnd) {
+                lparam
+            } else {
+                LPARAM(0)
+            };
+            DefWindowProcW(hwnd, msg, wparam, next_lparam)
+        }
+        WM_SETFOCUS => {
+            if !is_overlay_ime_enabled(hwnd) {
+                force_hwnd_ime_english(hwnd);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_IME_STARTCOMPOSITION => {
-            // 将中文输入法候选框精确定位至当前文字标注或水印输入框下方。
+            // 将中文输入法组合串与候选框精确定位至当前文字标注、字体搜索框或水印输入框下方。
             if let Some((_, monitor_index, _, shared)) = lookup_hwnd_context(hwnd) {
-                let target = shared.lock().ok().and_then(|g| g.ime_target(monitor_index));
-                if let Some((px, py, ph)) = target {
-                    let himc = ImmGetContext(hwnd);
-                    if !himc.0.is_null() {
-                        let cf = COMPOSITIONFORM {
-                            dwStyle: CFS_POINT,
-                            ptCurrentPos: POINT {
-                                x: px,
-                                y: py + ph as i32 + 4,
-                            },
-                            ..Default::default()
-                        };
-                        let _ = ImmSetCompositionWindow(himc, &cf);
-                        let _ = ImmReleaseContext(hwnd, himc);
-                    }
+                let target = shared
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.ime_target_with_font(monitor_index));
+                if let Some(t) = target {
+                    position_hwnd_ime_window(hwnd, t);
                 }
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -408,6 +412,9 @@ pub(super) unsafe extern "system" fn overlay_wnd_proc(
             LRESULT(0)
         }
         WM_CAPTURECHANGED | WM_KILLFOCUS => {
+            if msg == WM_KILLFOCUS && is_reacquiring_ime_focus() {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            }
             if let Some((id, _, _, shared)) = lookup_hwnd_context(hwnd) {
                 let was_held = shared
                     .lock()

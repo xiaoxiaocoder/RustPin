@@ -2,7 +2,9 @@
 
 use rustpin_core::{PhysicalPoint, PhysicalRect};
 
-use crate::canvas::{ArrowStyle, LineStyle, MosaicEffect, StepFormat, ToolKind};
+use crate::canvas::{
+    ArrowStyle, BlendMode, LineStyle, MosaicEffect, ShapeKind, StepFormat, ToolKind,
+};
 pub(super) const HANDLE_HIT_RADIUS: i32 = 8;
 pub(super) const MIN_SELECTION_PX: u32 = 2;
 
@@ -72,6 +74,7 @@ pub enum SliderTarget {
     MainSize,
     CornerRadius,
     MosaicStrength,
+    SpotlightOpacity,
     WatermarkOpacity,
     WatermarkSpacing,
 }
@@ -104,6 +107,31 @@ pub enum TextHit {
     RightHandle,
     Border,
     Inside,
+}
+
+/// 二级编辑中鼠标悬浮命中的可编辑标注（箭头、折线/直线、矩形/椭圆）轮廓描述，用于绘制悬浮高亮提示。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HoveredLine {
+    Arrow {
+        start: PhysicalPoint,
+        end: PhysicalPoint,
+        control: Option<PhysicalPoint>,
+        thickness_bits: u32,
+        is_active: bool,
+    },
+    Polyline {
+        points: Vec<PhysicalPoint>,
+        controls: Vec<Option<PhysicalPoint>>,
+        thickness_bits: u32,
+        is_active: bool,
+    },
+    Shape {
+        kind: ShapeKind,
+        rect: PhysicalRect,
+        thickness_bits: u32,
+        corner_radius_bits: u32,
+        is_active: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,6 +212,9 @@ pub enum DragMode {
     AdjustingCornerRadius,
     AdjustingSelectionCornerRadius,
     Sliding(SliderTarget),
+    ScrollingFontList {
+        grab_offset_y: i32,
+    },
     MovingColorPicker {
         origin: PhysicalPoint,
         grab: PhysicalPoint,
@@ -196,24 +227,42 @@ pub enum DragMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolbarMenu {
     None,
+    ShapeGroup,
+    PenGroup,
     ArrowGroup,
     TextGroup,
+    SaveGroup,
     Qr,
+}
+
+/// 主工具栏「保存」组合按钮当前记住的默认动作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveMode {
+    /// 弹出系统另存为对话框。
+    SaveAs,
+    /// 直接保存到配置的默认保存目录（不弹窗）。
+    QuickSave,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolbarAction {
     Tool(ToolKind),
+    ToggleShapeMenu,
+    TogglePenMenu,
     ToggleArrowMenu,
     ToggleTextMenu,
+    ToggleSaveMenu,
+    SelectShapeGroupTool(ToolKind),
+    SelectPenGroupTool(ToolKind),
     SelectArrowGroupTool(ToolKind),
     SelectTextGroupTool(ToolKind),
+    SelectSaveGroupMode(SaveMode),
     Undo,
     ToggleWhiteboard,
     ClearCanvas,
     LongScreenshot,
     RecordScreen,
-    CopyText,
+    Ocr,
     Translate,
     QrCode,
     QrCopy,
@@ -222,6 +271,7 @@ pub enum ToolbarAction {
     QrNext,
     Pin,
     Save,
+    QuickSave,
     Copy,
     Cancel,
 }
@@ -231,30 +281,39 @@ impl ToolbarAction {
     pub const fn tooltip(self) -> Option<(&'static str, &'static [&'static str])> {
         match self {
             Self::Tool(ToolKind::Pen) => Some(("画笔", &[])),
+            Self::Tool(ToolKind::Highlighter) => Some(("荧光笔", &[])),
             Self::Tool(ToolKind::Arrow) => Some(("箭头", &[])),
             Self::Tool(ToolKind::Polyline) => Some(("折线", &[])),
-            Self::Tool(ToolKind::Shape) => Some(("图形", &[])),
+            Self::Tool(ToolKind::Shape) => Some(("几何图形", &[])),
+            Self::Tool(ToolKind::Spotlight) => Some(("聚光灯", &[])),
             Self::Tool(ToolKind::Mosaic) => Some(("马赛克", &[])),
             Self::Tool(ToolKind::Eraser) => Some(("橡皮擦", &[])),
             Self::Tool(ToolKind::Text) => Some(("文本", &[])),
             Self::Tool(ToolKind::Watermark) => Some(("水印", &[])),
             Self::Tool(ToolKind::Step) => Some(("序号", &[])),
+            Self::ToggleShapeMenu => Some(("切换几何图形 / 聚光灯", &[])),
+            Self::TogglePenMenu => Some(("切换画笔 / 荧光笔", &[])),
             Self::ToggleArrowMenu => Some(("切换箭头 / 折线", &[])),
             Self::ToggleTextMenu => Some(("切换文本 / 水印", &[])),
+            Self::ToggleSaveMenu => Some(("切换另存为 / 快速保存", &[])),
             Self::Undo => Some(("撤销", &["Ctrl", "Z"])),
             Self::ToggleWhiteboard => Some(("白板模式", &[])),
             Self::ClearCanvas => Some(("清空标注", &[])),
             Self::LongScreenshot => Some(("长截图", &[])),
             Self::RecordScreen => Some(("屏幕录制", &[])),
-            Self::CopyText => Some(("复制可识别的文字", &[])),
-            Self::Translate => Some(("截图翻译", &[])),
+            Self::Ocr => Some(("识别文字", &["O"])),
+            Self::Translate => Some(("翻译", &["T"])),
             Self::QrCode => Some(("二维码", &[])),
             Self::Pin => Some(("贴图", &[])),
-            Self::Save => Some(("保存", &["Ctrl", "S"])),
+            Self::Save => Some(("另存为", &["Ctrl", "S"])),
+            Self::QuickSave => Some(("快速保存", &[])),
             Self::Copy => Some(("复制", &["Ctrl", "C"])),
             Self::Cancel => Some(("取消", &["Esc"])),
-            Self::SelectArrowGroupTool(_)
+            Self::SelectShapeGroupTool(_)
+            | Self::SelectPenGroupTool(_)
+            | Self::SelectArrowGroupTool(_)
             | Self::SelectTextGroupTool(_)
+            | Self::SelectSaveGroupMode(_)
             | Self::QrCopy
             | Self::QrOpenUrl
             | Self::QrPrev
@@ -273,8 +332,11 @@ pub struct ToolbarLayout {
     pub bar_rect: PhysicalRect,
     pub buttons: Vec<ToolbarButton>,
     pub qr_button: Option<PhysicalRect>,
+    pub shape_chevron_rect: Option<PhysicalRect>,
+    pub pen_chevron_rect: Option<PhysicalRect>,
     pub arrow_chevron_rect: Option<PhysicalRect>,
     pub text_chevron_rect: Option<PhysicalRect>,
+    pub save_chevron_rect: Option<PhysicalRect>,
     pub dividers: Vec<i32>,
 }
 
@@ -284,13 +346,20 @@ pub struct ToolbarMenuLayout {
     pub items: [(ToolKind, &'static str, &'static str, PhysicalRect); 2],
 }
 
+pub struct SaveMenuLayout {
+    pub rect: PhysicalRect,
+    pub items: [(SaveMode, &'static str, &'static str, PhysicalRect); 2],
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StylePopover {
     None,
     LineStyle,
     ArrowStyle,
+    FontFamily,
     StepFormat,
     MosaicEffect,
+    BlendMode,
     Slider(SliderTarget),
 }
 
@@ -299,10 +368,16 @@ pub enum StyleWidget {
     ShapeRect,
     ShapeEllipse,
     ShapeFill,
+    SpotlightOutline,
+    InlineSpotlightSlider,
+    HighlighterModeRect,
+    HighlighterModeBrush,
+    BlendModePill,
     LineStylePill,
     ArrowStylePill,
     ThicknessBtn,
     CornerRadiusBtn,
+    FontFamilyBtn,
     TextBold,
     TextItalic,
     TextOutline,
@@ -335,8 +410,13 @@ impl StyleWidget {
             Self::ShapeRect => Some("矩形"),
             Self::ShapeEllipse => Some("椭圆"),
             Self::ShapeFill => Some("填充"),
+            Self::SpotlightOutline => Some("描边"),
+            Self::HighlighterModeRect => Some("矩形高亮"),
+            Self::HighlighterModeBrush => Some("画笔涂抹"),
+            Self::BlendModePill => Some("混合模式（正片叠底 / 常规）"),
             Self::LineStylePill => Some("线条样式"),
             Self::ArrowStylePill => Some("箭头样式"),
+            Self::FontFamilyBtn => Some("字体（点击选择或输入搜索）"),
             Self::TextBold => Some("加粗"),
             Self::TextItalic => Some("斜体"),
             Self::TextOutline => Some("文字描边"),
@@ -360,6 +440,7 @@ impl StyleWidget {
             | Self::StepPreview
             | Self::StepSizeBtn
             | Self::InlineMosaicSlider
+            | Self::InlineSpotlightSlider
             | Self::ClearAllBtn
             | Self::ColorSwatch(_) => None,
         }
@@ -378,16 +459,19 @@ pub struct StyleBarLayout {
     pub dividers: Vec<i32>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StyleAction {
     Widget(StyleWidget),
     SelectLineStyle(LineStyle),
     SelectArrowStyle(ArrowStyle),
+    SelectFont(String),
     SelectStepFormat(StepFormat),
     SelectMosaicEffect(MosaicEffect),
+    SelectBlendMode(BlendMode),
     SetCornerRadius(u32),
     SetCornerRadiusFull,
     DragSlider(SliderTarget),
+    DragFontScroll,
 }
 
 pub enum PopupLayout {
@@ -399,6 +483,17 @@ pub enum PopupLayout {
         rect: PhysicalRect,
         items: [(ArrowStyle, PhysicalRect); 8],
     },
+    FontList {
+        rect: PhysicalRect,
+        scale: f32,
+        /// `(绝对索引, family, display, row_rect)`
+        items: Vec<(usize, String, String, PhysicalRect)>,
+        scroll_offset: usize,
+        total_count: usize,
+        max_visible: usize,
+        highlight_idx: usize,
+        hovered_idx: Option<usize>,
+    },
     StepFormats {
         rect: PhysicalRect,
         items: [(StepFormat, PhysicalRect); 5],
@@ -406,6 +501,10 @@ pub enum PopupLayout {
     MosaicEffects {
         rect: PhysicalRect,
         items: [(MosaicEffect, PhysicalRect); 2],
+    },
+    BlendModes {
+        rect: PhysicalRect,
+        items: [(BlendMode, PhysicalRect); 2],
     },
     Slider {
         target: SliderTarget,
@@ -442,9 +541,9 @@ pub struct QrMenuLayout {
 pub enum CaptureOutcome {
     CopyImage(PhysicalRect),
     SaveImage(PhysicalRect),
+    QuickSaveImage(PhysicalRect),
     PinImage(PhysicalRect),
     PinTranslatedImage(PhysicalRect),
-    CopyText(PhysicalRect),
     TranslateImage(PhysicalRect),
     LongScreenshot(PhysicalRect),
     RecordScreen(PhysicalRect),

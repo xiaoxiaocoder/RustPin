@@ -1,5 +1,6 @@
 //! 截图会话交互状态机模块（与 Win32 窗口完全解耦）。
 
+mod font_picker;
 mod interaction;
 mod layout;
 mod ocr_overlay;
@@ -8,10 +9,14 @@ mod pickers;
 mod tests;
 mod types;
 
+pub use font_picker::{
+    font_list_popup_layout, font_list_scrollbar_rects, FontListLayout, FontPickerState,
+    FONT_LIST_MAX_VISIBLE,
+};
 pub use ocr_overlay::{OcrChipAction, OcrOverlayMode, OcrOverlayState};
 pub use types::*;
 
-use rustpin_core::{CapturedFrame, MonitorInfo, PhysicalPoint, PhysicalRect};
+use rustpin_core::{CapturedCursor, CapturedFrame, MonitorInfo, PhysicalPoint, PhysicalRect};
 use rustpin_platform::SnapWindow;
 
 use crate::canvas::{AnnotationCanvas, ToolKind};
@@ -30,6 +35,12 @@ pub struct CaptureSession {
     /// 内置快捷键白名单（一次性模式的 `--allow-keys`）；默认不限制，桌面常驻模式永远不限制。
     pub key_allow: crate::config::KeyAllowList,
     pub show_ruler: bool,
+    /// 冻结桌面瞬间抓取的独立系统光标快照（不污染原始底图，供预览与导出按需无损合成）。
+    pub captured_cursor: Option<CapturedCursor>,
+    /// 当前截图会话是否显示并导出已捕获的系统光标。
+    pub show_cursor: bool,
+    /// 用户在本轮截图内通过快捷键切换后的全局 `capture_cursor` 目标值（退出或完成时持久化）。
+    pub cursor_pref_next: Option<bool>,
     /// 一键框选直拷模式（默认 F4 触发）：框选/点选完区域立即复制到剪贴板并关闭，不弹出任何工具栏。
     pub quick_copy_mode: bool,
     /// 框选录屏模式（托盘「屏幕录制」或录屏快捷键触发）：框选完成立即进入录屏会话。
@@ -55,12 +66,16 @@ pub struct CaptureSession {
     pub pin_image_bounds: Option<PhysicalRect>,
     pub drag: DragMode,
     pub color_format: ColorFormat,
+    pub shape_group_tool: ToolKind,
+    pub pen_group_tool: ToolKind,
     pub arrow_group_tool: ToolKind,
     pub text_group_tool: ToolKind,
+    pub save_mode: SaveMode,
     pub toolbar_menu: ToolbarMenu,
     pub hovered_action: Option<ToolbarAction>,
     pub hovered_style: Option<StyleWidget>,
     pub style_popover: StylePopover,
+    pub font_picker: Option<FontPickerState>,
     pub color_picker: Option<ColorPickerState>,
     pub size_editor: Option<SizeEditorState>,
     pub hovered_size_badge: bool,
@@ -98,6 +113,9 @@ impl CaptureSession {
             show_refresh_badge: true,
             key_allow: crate::config::KeyAllowList::default(),
             show_ruler: false,
+            captured_cursor: None,
+            show_cursor: false,
+            cursor_pref_next: None,
             quick_copy_mode: false,
             record_select_mode: false,
             demo_canvas_mode: false,
@@ -115,12 +133,16 @@ impl CaptureSession {
             pin_image_bounds: None,
             drag: DragMode::Idle,
             color_format: ColorFormat::Hex,
+            shape_group_tool: ToolKind::Shape,
+            pen_group_tool: ToolKind::Pen,
             arrow_group_tool: ToolKind::Arrow,
             text_group_tool: ToolKind::Text,
+            save_mode: SaveMode::SaveAs,
             toolbar_menu: ToolbarMenu::None,
             hovered_action: None,
             hovered_style: None,
             style_popover: StylePopover::None,
+            font_picker: None,
             color_picker: None,
             size_editor: None,
             hovered_size_badge: false,
@@ -310,6 +332,36 @@ impl CaptureSession {
         self.show_ruler = !self.show_ruler;
     }
 
+    /// 切换鼠标光标显示状态并记录待持久化的下次截图默认状态。
+    ///
+    /// 返回 `Some((enabled, applied_now))`：`applied_now` 为 `true` 表示本次已捕获光标并即时显隐，
+    /// 为 `false` 表示本次未抓光标（此前开关关闭），切换将在下次 F1 截图生效。
+    pub fn toggle_cursor(&mut self) -> Option<(bool, bool)> {
+        if self.pin_image_bounds.is_some() || self.record_select_mode || self.demo_canvas_mode {
+            return None;
+        }
+        if self.captured_cursor.is_some() {
+            self.show_cursor = !self.show_cursor;
+            self.cursor_pref_next = Some(self.show_cursor);
+            Some((self.show_cursor, true))
+        } else {
+            let next = !self.cursor_pref_next.unwrap_or(self.show_cursor);
+            self.cursor_pref_next = Some(next);
+            Some((next, false))
+        }
+    }
+
+    /// 返回当前需要在蒙层预览中叠加显示的光标快照（仅在开关开启且与当前高亮区域相交时返回）。
+    pub fn visible_cursor(&self) -> Option<&CapturedCursor> {
+        if !self.show_cursor || self.pin_image_bounds.is_some() {
+            return None;
+        }
+        let cursor = self.captured_cursor.as_ref()?;
+        let area = self.active_highlight()?;
+        cursor.bounds.intersect(&area)?;
+        Some(cursor)
+    }
+
     /// 恢复持久化的标注样式偏好（粗细、颜色、调色板、线型、字号、圆角、水印与工具组上次子项）。
     pub fn apply_annotation_prefs(&mut self, prefs: &AnnotationPrefs) {
         let c = &mut self.canvas;
@@ -322,6 +374,7 @@ impl CaptureSession {
         c.line_style = prefs.line_style;
         c.arrow_style = prefs.arrow_style;
         c.text_size = prefs.text_size.clamp(12, 80);
+        c.text_font = prefs.text_font.clone();
         c.text_bold = prefs.text_bold;
         c.text_italic = prefs.text_italic;
         c.text_outline = prefs.text_outline;
@@ -341,6 +394,22 @@ impl CaptureSession {
         c.watermark_opacity = prefs.watermark_opacity.clamp(5, 100);
         c.watermark_angle = prefs.watermark_angle;
         c.watermark_spacing = prefs.watermark_spacing.clamp(36, 240);
+        self.shape_group_tool = if prefs.shape_group_spotlight {
+            ToolKind::Spotlight
+        } else {
+            ToolKind::Shape
+        };
+        self.pen_group_tool = if prefs.pen_group_highlighter {
+            ToolKind::Highlighter
+        } else {
+            ToolKind::Pen
+        };
+        c.spotlight_opacity = prefs.spotlight_opacity.clamp(10, 95);
+        c.spotlight_outlined = prefs.spotlight_outlined;
+        c.highlighter_color = prefs.highlighter_color;
+        c.highlighter_mode = prefs.highlighter_mode;
+        c.highlighter_blend = prefs.highlighter_blend;
+        c.highlighter_thickness = prefs.highlighter_thickness.clamp(4, 100);
         self.arrow_group_tool = if prefs.arrow_group_polyline {
             ToolKind::Polyline
         } else {
@@ -366,6 +435,7 @@ impl CaptureSession {
             line_style: c.line_style,
             arrow_style: c.arrow_style,
             text_size: c.text_size,
+            text_font: c.text_font.clone(),
             text_bold: c.text_bold,
             text_italic: c.text_italic,
             text_outline: c.text_outline,
@@ -385,6 +455,14 @@ impl CaptureSession {
             watermark_spacing: c.watermark_spacing,
             arrow_group_polyline: self.arrow_group_tool == ToolKind::Polyline,
             text_group_watermark: self.text_group_tool == ToolKind::Watermark,
+            shape_group_spotlight: self.shape_group_tool == ToolKind::Spotlight,
+            pen_group_highlighter: self.pen_group_tool == ToolKind::Highlighter,
+            spotlight_opacity: c.spotlight_opacity,
+            spotlight_outlined: c.spotlight_outlined,
+            highlighter_color: c.highlighter_color,
+            highlighter_mode: c.highlighter_mode,
+            highlighter_blend: c.highlighter_blend,
+            highlighter_thickness: c.highlighter_thickness,
         }
     }
 
@@ -479,6 +557,24 @@ impl CaptureSession {
             && self.size_editor.is_none()
             && self.canvas.active_tool.is_none()
             && !self.canvas.is_editing_text()
+    }
+
+    pub fn is_font_picker_open(&self) -> bool {
+        self.style_popover == StylePopover::FontFamily && self.font_picker.is_some()
+    }
+
+    pub fn open_font_picker(&mut self) {
+        self.toolbar_menu = ToolbarMenu::None;
+        self.hovered_style = Some(StyleWidget::FontFamilyBtn);
+        self.font_picker = Some(FontPickerState::open(&self.canvas.text_font));
+        self.style_popover = StylePopover::FontFamily;
+    }
+
+    pub fn close_font_picker(&mut self) {
+        if self.style_popover == StylePopover::FontFamily {
+            self.style_popover = StylePopover::None;
+        }
+        self.font_picker = None;
     }
 
     pub fn desktop_bounds(&self) -> PhysicalRect {

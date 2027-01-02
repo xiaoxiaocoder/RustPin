@@ -6,9 +6,10 @@ use slint::{Color, ComponentHandle};
 use tracing::{error, info};
 
 use super::{
-    apply_window_app_icon, apply_window_dark_titlebar, pending_ui_cmds, request_save, sync_palette,
-    sync_toolbar_spec, Palette, ToolbarSpec, UiCmd, BANNER_VISIBLE, DETECT_OCR_BUSY, HISTORY_OPEN,
-    IS_OPEN, PP_OCR_DOWNLOADING, RECORDING_HOTKEY, SLINT_CTX, UPDATE_BUSY,
+    apply_window_app_icon, apply_window_dark_titlebar, pending_ui_cmds, request_save,
+    schedule_apply_settings_window_chrome, sync_palette, sync_toolbar_spec, Palette, ToolbarSpec,
+    UiCmd, BANNER_VISIBLE, DETECT_OCR_BUSY, HISTORY_OPEN, IS_OPEN, PP_OCR_DOWNLOADING,
+    RECORDING_HOTKEY, SLINT_CTX, UPDATE_BUSY,
 };
 use crate::controller_bus::{self, ControllerMsg};
 use crate::settings_ui::hosts::bars::{
@@ -62,7 +63,7 @@ use crate::settings_ui::settings::settings_window::{
 };
 use crate::settings_ui::{TAB_HISTORY, TAB_TRANSLATE};
 use crate::theme;
-use crate::updater::{cached_available_update, UpdateCheckResult, UpdateSource};
+use crate::updater::{cached_available_update, UpdateCheckResult};
 
 /// 在常驻 Slint UI 线程内即时消费跨线程指令（由 `invoke_from_event_loop` 触发）。
 pub(in crate::settings_ui) fn drain_ui_cmds() {
@@ -145,7 +146,15 @@ pub(in crate::settings_ui) fn drain_ui_cmds() {
                 cfg,
                 tab,
                 history_category,
-            } => handle_open_settings(*cfg, tab, history_category),
+                auto_start_update,
+                open_update_details,
+            } => handle_open_settings(
+                *cfg,
+                tab,
+                history_category,
+                auto_start_update,
+                open_update_details,
+            ),
             UiCmd::HotkeyCaptured(ev) => {
                 let target_and_state = SLINT_CTX.with(|slot| {
                     let borrow = slot.borrow();
@@ -166,6 +175,8 @@ fn handle_open_settings(
     cfg: crate::config::AppConfig,
     tab: i32,
     history_category: Option<crate::history::HistoryCategory>,
+    auto_start_update: bool,
+    open_update_details: bool,
 ) {
     let exists = SLINT_CTX.with(|slot| {
         slot.borrow()
@@ -182,6 +193,12 @@ fn handle_open_settings(
                     }
                 } else if tab == TAB_TRANSLATE {
                     w.set_trans_sub_tab_index(0);
+                } else if tab == crate::settings_ui::TAB_ABOUT {
+                    if auto_start_update {
+                        crate::settings_ui::settings::callbacks::start_update_download_for_win(&w);
+                    } else if open_update_details && w.get_update_ready_to_install() {
+                        w.set_update_details_open(true);
+                    }
                 }
             }
             Err(err) => {
@@ -229,8 +246,19 @@ fn handle_open_settings(
         let _ = w.show();
         apply_window_dark_titlebar(w.window(), config_prefers_dark(&cfg));
         apply_window_app_icon(w.window(), &cfg.app_icon);
+        schedule_apply_settings_window_chrome(0);
         ctx.settings_visible = true;
         IS_OPEN.store(true, Ordering::SeqCst);
+        if tab == crate::settings_ui::TAB_ABOUT && auto_start_update {
+            w.set_update_details_open(false);
+            crate::settings_ui::settings::callbacks::start_update_download_for_win(&w);
+        } else {
+            w.set_update_details_open(
+                tab == crate::settings_ui::TAB_ABOUT
+                    && open_update_details
+                    && w.get_update_ready_to_install(),
+            );
+        }
     });
     if tab == TAB_HISTORY {
         let win = SLINT_CTX.with(|slot| {
@@ -261,6 +289,9 @@ fn dispatch_settings_cmd(cmd: UiCmd) {
                 sync_palette(&rr.global::<Palette>());
                 apply_window_dark_titlebar(rr.window(), dark);
             }
+            slint::Timer::single_shot(std::time::Duration::ZERO, || {
+                crate::settings_ui::hosts::pin::refresh_all_dock_bars_theme_on_slint_thread();
+            });
             if let Some(pm) = ctx.pin_menu_win.as_ref().and_then(|wk| wk.upgrade()) {
                 pm.set_dark_mode(dark);
                 sync_palette(&pm.global::<Palette>());
@@ -330,23 +361,38 @@ fn dispatch_settings_cmd(cmd: UiCmd) {
                 apply_config_to_ui(&w, &cfg);
             }
             UiCmd::ShowNotice { text, is_error } => {
-                w.set_notice_text(text.into());
-                w.set_notice_is_error(is_error);
+                crate::settings_ui::bridge::show_settings_notice(&w, text, is_error);
             }
             UiCmd::UpdateChecked(res) => {
                 UPDATE_BUSY.store(false, Ordering::SeqCst);
                 w.set_update_busy(false);
                 w.set_update_downloading(false);
+                w.set_update_failed(false);
                 w.set_update_button_label("检查更新".into());
                 w.set_update_ready_to_install(false);
                 match res {
-                    UpdateCheckResult::UpdateAvailable { latest, source, .. } => {
-                        let src = match source {
-                            UpdateSource::Cnb => "CNB",
-                            UpdateSource::GitHub => "GitHub",
-                        };
-                        w.set_update_status_text(format!("发现新版本 {latest}（{src}）").into());
+                    UpdateCheckResult::UpdateAvailable {
+                        latest,
+                        source,
+                        pub_date,
+                        notes,
+                        ..
+                    } => {
+                        let notes_lines =
+                            crate::updater::format_release_notes_lines(notes.as_deref(), 20);
+                        let notes_text = notes_lines
+                            .iter()
+                            .map(|l| format!("• {l}"))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        w.set_update_status_text(
+                            format!("发现新版本 {latest}（{}）", source.label()).into(),
+                        );
                         w.set_update_status_color(Color::from_rgb_u8(0x25, 0x89, 0xFF));
+                        w.set_update_latest_version(latest.clone().into());
+                        w.set_update_pub_date(pub_date.unwrap_or_default().into());
+                        w.set_update_source_label(source.label().into());
+                        w.set_update_notes_text(notes_text.into());
                         w.set_update_ready_to_install(true);
                         w.set_update_button_label(format!("立即更新 {latest}").into());
                         w.set_has_update_badge(true);
@@ -355,6 +401,10 @@ fn dispatch_settings_cmd(cmd: UiCmd) {
                     UpdateCheckResult::UpToDate { current, .. } => {
                         w.set_update_status_text(format!("已是最新版本 {current}").into());
                         w.set_update_status_color(Color::from_rgb_u8(0x22, 0xC5, 0x5E));
+                        w.set_update_latest_version("".into());
+                        w.set_update_pub_date("".into());
+                        w.set_update_source_label("".into());
+                        w.set_update_notes_text("".into());
                         w.set_has_update_badge(false);
                     }
                     UpdateCheckResult::NoReleasePublished { .. } => {
@@ -397,6 +447,7 @@ fn dispatch_settings_cmd(cmd: UiCmd) {
                 w.set_update_busy(false);
                 match res {
                     Ok(()) => {
+                        w.set_update_failed(false);
                         w.set_update_progress(1.0);
                         w.set_update_progress_text("校验完成，正在重启…".into());
                         w.set_update_status_text("更新已就绪，即将自动重启".into());
@@ -405,9 +456,10 @@ fn dispatch_settings_cmd(cmd: UiCmd) {
                     }
                     Err(err) => {
                         w.set_update_downloading(false);
+                        w.set_update_failed(true);
                         w.set_update_button_label("重试更新".into());
                         w.set_update_status_text(err.into());
-                        w.set_update_status_color(Color::from_rgb_u8(0xEF, 0x44, 0x44));
+                        w.set_update_status_color(Color::from_rgb_u8(0xF5, 0x9E, 0x0B));
                     }
                 }
             }
@@ -429,11 +481,17 @@ fn dispatch_settings_cmd(cmd: UiCmd) {
                     drop(cfg);
                     request_save(cloned.clone());
                     apply_config_to_ui(&w, &cloned);
-                    w.set_notice_text("已自动填充检测路径".into());
-                    w.set_notice_is_error(false);
+                    crate::settings_ui::bridge::show_settings_notice(
+                        &w,
+                        "已自动填充检测路径",
+                        false,
+                    );
                 } else {
-                    w.set_notice_text("未检测到本地 OCR 组件，请手动选择".into());
-                    w.set_notice_is_error(true);
+                    crate::settings_ui::bridge::show_settings_notice(
+                        &w,
+                        "未检测到本地 OCR 组件，请手动选择",
+                        true,
+                    );
                 }
             }
             UiCmd::PpOcrProgress(text) => {
@@ -446,14 +504,20 @@ fn dispatch_settings_cmd(cmd: UiCmd) {
                     Ok(path) => {
                         w.set_pp_ocr_ready(true);
                         w.set_pp_ocr_status(format!("模型已安装：{path}").into());
-                        w.set_notice_text("离线 OCR 模型下载完成".into());
-                        w.set_notice_is_error(false);
+                        crate::settings_ui::bridge::show_settings_notice(
+                            &w,
+                            "离线 OCR 模型下载完成",
+                            false,
+                        );
                     }
                     Err(err) => {
                         w.set_pp_ocr_ready(false);
                         w.set_pp_ocr_status(format!("模型下载失败：{err}").into());
-                        w.set_notice_text("离线 OCR 模型下载失败".into());
-                        w.set_notice_is_error(true);
+                        crate::settings_ui::bridge::show_settings_notice(
+                            &w,
+                            "离线 OCR 模型下载失败",
+                            true,
+                        );
                     }
                 }
             }
@@ -462,13 +526,19 @@ fn dispatch_settings_cmd(cmd: UiCmd) {
                 match res {
                     Ok(msg) => {
                         w.set_ai_test_status(msg.into());
-                        w.set_notice_text("AI 连接测试成功".into());
-                        w.set_notice_is_error(false);
+                        crate::settings_ui::bridge::show_settings_notice(
+                            &w,
+                            "AI 连接测试成功",
+                            false,
+                        );
                     }
                     Err(msg) => {
                         w.set_ai_test_status(msg.into());
-                        w.set_notice_text("AI 连接测试失败".into());
-                        w.set_notice_is_error(true);
+                        crate::settings_ui::bridge::show_settings_notice(
+                            &w,
+                            "AI 连接测试失败",
+                            true,
+                        );
                     }
                 }
             }
@@ -478,14 +548,20 @@ fn dispatch_settings_cmd(cmd: UiCmd) {
                     Ok(msg) => {
                         w.set_trans_test_ok(true);
                         w.set_trans_test_status(msg.into());
-                        w.set_notice_text("翻译连接测试成功".into());
-                        w.set_notice_is_error(false);
+                        crate::settings_ui::bridge::show_settings_notice(
+                            &w,
+                            "翻译连接测试成功",
+                            false,
+                        );
                     }
                     Err(msg) => {
                         w.set_trans_test_ok(false);
                         w.set_trans_test_status(msg.into());
-                        w.set_notice_text("翻译连接测试失败".into());
-                        w.set_notice_is_error(true);
+                        crate::settings_ui::bridge::show_settings_notice(
+                            &w,
+                            "翻译连接测试失败",
+                            true,
+                        );
                     }
                 }
             }

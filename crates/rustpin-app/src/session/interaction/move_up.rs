@@ -42,7 +42,7 @@ impl CaptureSession {
                     self.hovered_snap = None;
                     self.hovered_action = self.hit_toolbar(pt);
                     self.hovered_top_badge = self.hit_top_badge(pt).map(|(b, _)| b);
-                    self.hovered_selection_corner = self.hit_selection_corner_handle(pt);
+                    self.hovered_selection_corner = self.in_selection_corner_zone(pt);
                     if self.hovered_top_badge != Some(TopBadgeButton::Refresh) {
                         self.refresh_tooltip_visible = false;
                     }
@@ -333,6 +333,9 @@ impl CaptureSession {
             DragMode::Sliding(target) => {
                 self.update_slider_from_x(target, pt.x);
             }
+            DragMode::ScrollingFontList { grab_offset_y } => {
+                self.update_font_scroll_from_y(pt.y, grab_offset_y);
+            }
             DragMode::MovingColorPicker { origin, grab } => {
                 if let Some(picker) = self.color_picker.as_mut() {
                     picker.move_to(
@@ -408,6 +411,7 @@ impl CaptureSession {
         if matches!(
             drag,
             DragMode::Sliding(_)
+                | DragMode::ScrollingFontList { .. }
                 | DragMode::MovingShape { .. }
                 | DragMode::ResizingShape { .. }
                 | DragMode::MovingMosaicRect { .. }

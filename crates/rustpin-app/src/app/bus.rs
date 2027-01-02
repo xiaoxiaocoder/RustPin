@@ -36,6 +36,10 @@ pub(crate) enum ControllerMsg {
     RecordFinished(Box<crate::record_ui::RecordFinishNotice>),
     StitchBarEvent(crate::stitch_ui::StitchBarEvent),
     UpdateStateChanged,
+    TrayFlashCheck {
+        duration_ms: u32,
+        tooltip_hint: Option<String>,
+    },
     SettingsApply,
     SaveSettingsWindowPos(Option<rustpin_core::PhysicalPoint>),
     HistoryPin(CapturedFrame),
@@ -53,6 +57,9 @@ pub(crate) enum ControllerMsg {
         auto_save: bool,
     },
     SaveImageFailed(String),
+    QuickSaveCompleted {
+        path: std::path::PathBuf,
+    },
     ClipboardUpdated,
     BgUpdateDone {
         source_key: String,
@@ -65,7 +72,10 @@ pub(crate) enum ControllerMsg {
     OpenQuickTranslateText(String),
     QuickTranslateSelectionCaptured(Option<String>),
     OpenUpdateSettings,
-    CopyTextDone(Result<String, String>),
+    OpenUpdateDetails,
+    OpenUpdateAndStart,
+    SkipAvailableUpdate,
+    SnoozeAvailableUpdate,
     LocalOcrPathsUpdated(rustpin_ocr::DetectedLocalOcr),
 }
 

@@ -13,7 +13,8 @@ pub use d2d::release_d2d_cache;
 #[cfg(not(target_os = "windows"))]
 pub fn release_d2d_cache() {}
 pub use draw::{
-    dist_to_quad_bezier, quad_bezier_midpoint, quad_control_from_midpoint, snap_45_degrees,
+    dist_to_quad_bezier, quad_bezier_bounds, quad_bezier_midpoint, quad_control_from_midpoint,
+    snap_45_degrees,
 };
 pub use types::*;
 
@@ -36,9 +37,18 @@ pub struct AnnotationCanvas {
     pub shape_kind: ShapeKind,
     pub shape_filled: bool,
     pub shape_corner_radius: u32,
+    pub spotlight_opacity: u8,
+    pub spotlight_outlined: bool,
+    pub highlighter_palette: [Rgba; 6],
+    pub highlighter_color: Rgba,
+    pub highlighter_mode: StrokeMode,
+    pub highlighter_blend: BlendMode,
+    pub highlighter_thickness: u32,
     pub line_style: LineStyle,
     pub arrow_style: ArrowStyle,
     pub text_size: u32,
+    /// 当前文字标注字体标准家族名；空串表示跟随系统默认 UI 字体。
+    pub text_font: String,
     pub text_bold: bool,
     pub text_italic: bool,
     pub text_outline: bool,
@@ -81,9 +91,17 @@ impl Default for AnnotationCanvas {
             shape_kind: ShapeKind::Rect,
             shape_filled: false,
             shape_corner_radius: 0,
+            spotlight_opacity: DEFAULT_SPOTLIGHT_OPACITY,
+            spotlight_outlined: false,
+            highlighter_palette: HIGHLIGHTER_PALETTE,
+            highlighter_color: DEFAULT_HIGHLIGHTER_COLOR,
+            highlighter_mode: StrokeMode::Brush,
+            highlighter_blend: BlendMode::Multiply,
+            highlighter_thickness: 12,
             line_style: LineStyle::Solid,
             arrow_style: ArrowStyle::OpenSingle,
             text_size: 50,
+            text_font: String::new(),
             text_bold: true,
             text_italic: false,
             text_outline: true,
@@ -342,6 +360,7 @@ impl AnnotationCanvas {
             text: String::new(),
             color: self.color,
             font_size: self.text_size,
+            font_family: self.text_font.clone(),
             bold: self.text_bold,
             italic: self.text_italic,
             outline: self.text_outline,
@@ -382,6 +401,7 @@ impl AnnotationCanvas {
                             text,
                             color,
                             font_size,
+                            font_family,
                             bold,
                             italic,
                             outline,
@@ -391,6 +411,7 @@ impl AnnotationCanvas {
                             && *text == edit.text
                             && *color == edit.color
                             && *font_size == edit.font_size
+                            && *font_family == edit.font_family
                             && *bold == edit.bold
                             && *italic == edit.italic
                             && *outline == edit.outline
@@ -403,6 +424,7 @@ impl AnnotationCanvas {
                             text: edit.text,
                             color: edit.color,
                             font_size: edit.font_size,
+                            font_family: edit.font_family,
                             bold: edit.bold,
                             italic: edit.italic,
                             outline: edit.outline,
@@ -427,6 +449,7 @@ impl AnnotationCanvas {
                 text: edit.text,
                 color: edit.color,
                 font_size: edit.font_size,
+                font_family: edit.font_family,
                 bold: edit.bold,
                 italic: edit.italic,
                 outline: edit.outline,

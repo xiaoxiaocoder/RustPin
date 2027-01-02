@@ -25,6 +25,7 @@ jobs:
   prepare:
     name: Prepare Draft Release
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       channel: ${{ steps.meta.outputs.channel }}
@@ -33,7 +34,7 @@ jobs:
       artifact_name: ${{ steps.meta.outputs.artifact_name }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: ${{ inputs.release_tag || github.ref }}
           fetch-depth: 0
@@ -47,12 +48,12 @@ jobs:
           if [[ "$TAG" == *-* ]]; then
             CHANNEL="dev"
             IS_PRE="true"
-            EXE_NAME="rustpin-dev.exe"
+            EXE_NAME="rustpin-dev-windows-x64.exe"
             ARTIFACT_NAME="rustpin-dev-windows-x64"
           else
             CHANNEL="release"
             IS_PRE="false"
-            EXE_NAME="rustpin.exe"
+            EXE_NAME="rustpin-windows-x64.exe"
             ARTIFACT_NAME="rustpin-release-windows-x64"
           fi
 
@@ -86,9 +87,9 @@ jobs:
 
           - **构建时间**：${BUILT_AT}
           - **对应提交**：\`${SHORT_SHA}\` ${SUBJECT}
-          - **产物清单**：\`${EXE_NAME}\`、\`${EXE_NAME}.sha256\`
-          - **Windows 集成包（.node + exe）**：\`rustpin-win32-x64.zip\`、\`rustpin-win32-ia32.zip\`
-          - **macOS 集成包（.node + rustpin）**：\`rustpin-darwin-x64.zip\`、\`rustpin-darwin-arm64.zip\`、\`rustpin-native-darwin.zip\`（两架构合一）
+          - **产物清单**：\`${EXE_NAME}\`、\`SHA256SUMS\`
+          - **集成包（.node + exe）**：\`rustpin-win32-x64.zip\`、\`rustpin-win32-ia32.zip\`
+          - **macOS 集成包（.node + rustpin）**：\`rustpin-darwin-x64.zip\`、\`rustpin-darwin-arm64.zip\`、\`rustpin-native-darwin.zip\`
 
           如需稳定版本，请下载 [Latest Release](https://github.com/${GITHUB_REPOSITORY}/releases/latest)。
           EOF
@@ -98,9 +99,9 @@ jobs:
 
           - **构建时间**：${BUILT_AT}
           - **对应提交**：\`${SHORT_SHA}\` ${SUBJECT}
-          - **产物清单**：\`${EXE_NAME}\`、\`${EXE_NAME}.sha256\`
-          - **Windows 集成包（.node + exe）**：\`rustpin-win32-x64.zip\`、\`rustpin-win32-ia32.zip\`
-          - **macOS 集成包（.node + rustpin）**：\`rustpin-darwin-x64.zip\`、\`rustpin-darwin-arm64.zip\`、\`rustpin-native-darwin.zip\`（两架构合一）
+          - **产物清单**：\`${EXE_NAME}\`、\`SHA256SUMS\`、\`latest.json\`
+          - **集成包（.node + exe）**：\`rustpin-win32-x64.zip\`、\`rustpin-win32-ia32.zip\`
+          - **macOS 集成包（.node + rustpin）**：\`rustpin-darwin-x64.zip\`、\`rustpin-darwin-arm64.zip\`、\`rustpin-native-darwin.zip\`
           EOF
             fi
           fi
@@ -139,41 +140,28 @@ jobs:
           fi
 
       - name: Upload release notes artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: release-notes
           path: dist/RELEASE_NOTES.md
 
   build-windows:
     name: Build Windows (${{ needs.prepare.outputs.channel }})
-    # 门禁（fmt/clippy/test）继续跑并暴露结果，但不再阻塞发布：
-    # 集成方要的是可下载产物，不能因为某个新 clippy lint 就把 Release 卡在 draft。
-    continue-on-error: true
     needs: prepare
     runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: ${{ inputs.release_tag || github.ref }}
           fetch-depth: 0
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
-
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
-      - name: Run Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: Run unit tests
-        run: cargo test --workspace
 
       - name: Build Release binary
         run: cargo build --release
@@ -186,15 +174,15 @@ jobs:
           Remove-Item -Path "dist/*" -Force -Recurse -ErrorAction SilentlyContinue
           Copy-Item target/release/rustpin.exe "dist/$exeName" -Force
           $hash = (Get-FileHash -LiteralPath "dist/$exeName" -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $exeName" | Set-Content -LiteralPath "dist/$exeName.sha256" -Encoding ascii
+          "$hash  $exeName" | Set-Content -LiteralPath "dist/SHA256SUMS" -Encoding ascii
 
       - name: Upload GitHub Actions artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: ${{ needs.prepare.outputs.artifact_name }}
           path: |
-            dist/${{ needs.prepare.outputs.exe_name }}
-            dist/${{ needs.prepare.outputs.exe_name }}.sha256
+            dist/*.exe
+            dist/SHA256SUMS
 
       - name: Upload assets to draft GitHub Release
         env:
@@ -202,9 +190,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          shopt -s nullglob
+          ASSETS=(dist/*.exe dist/SHA256SUMS)
           gh release upload "${{ needs.prepare.outputs.tag }}" \
-            "dist/${{ needs.prepare.outputs.exe_name }}" \
-            "dist/${{ needs.prepare.outputs.exe_name }}.sha256" \
+            "${ASSETS[@]}" \
             --repo "${GITHUB_REPOSITORY}" \
             --clobber
 
@@ -417,52 +406,29 @@ jobs:
             --repo "${GITHUB_REPOSITORY}" \
             --clobber
 
-  macos-check:
-    name: macOS Check (advisory)
-    # 本仓库无可用 macOS runner，默认跳过；需要时把仓库变量 ENABLE_MACOS_RUNNER 设为 true 再启用。
-    needs: prepare
-    if: vars.ENABLE_MACOS_RUNNER == 'true'
-    continue-on-error: true
-    runs-on: macos-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.release_tag || github.ref }}
-
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
-
-      - name: Check & test cross-platform crates on macOS
-        run: |
-          cargo check -p rustpin-core -p rustpin-platform -p rustpin-capture -p rustpin-stitch -p rustpin-ocr -p rustpin-recorder -p rustpin-app
-          cargo test -p rustpin-core -p rustpin-platform -p rustpin-stitch -p rustpin-ocr -p rustpin-app
-
   publish:
     name: Publish & Sync Release (${{ needs.prepare.outputs.channel }})
-    needs: [prepare, build-windows-native]
+    needs: [prepare, build-windows, build-windows-native, build-macos-native]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - name: Checkout main for latest.json
+      - name: Checkout
         if: needs.prepare.outputs.is_prerelease != 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
-          ref: main
+          ref: ${{ inputs.release_tag || github.ref }}
           fetch-depth: 1
 
       - name: Download Windows release artifact
         if: needs.prepare.outputs.is_prerelease != 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: ${{ needs.prepare.outputs.artifact_name }}
           path: dist
 
       - name: Download release notes
         if: needs.prepare.outputs.is_prerelease != 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: release-notes
           path: dist
@@ -489,24 +455,20 @@ jobs:
               --latest
           fi
 
-      - name: Update and push latest.json on main
+      - name: Generate and upload latest.json to GitHub Release
         if: needs.prepare.outputs.is_prerelease != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
         run: |
+          $tag = "${{ needs.prepare.outputs.tag }}"
           ./scripts/update_latest_json.ps1 `
-            -Tag "${{ needs.prepare.outputs.tag }}" `
-            -Sha256Path "dist/${{ needs.prepare.outputs.exe_name }}.sha256" `
+            -Tag "$tag" `
+            -Sha256Path "dist/SHA256SUMS" `
             -ExeName "${{ needs.prepare.outputs.exe_name }}" `
             -NotesPath "dist/RELEASE_NOTES.md" `
-            -OutputPath "latest.json"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add latest.json
-          git diff --cached --quiet
-          if ($LASTEXITCODE -ne 0) {
-            git commit -m "chore(release): 更新 latest.json 至 ${{ needs.prepare.outputs.tag }} [skip ci]"
-            git push origin HEAD:main
-          }
+            -OutputPath "dist/latest.json"
+          gh release upload "$tag" "dist/latest.json" --repo "$env:GITHUB_REPOSITORY" --clobber
 
   sync-cnb:
     name: Sync Tag & Release to CNB
@@ -514,21 +476,22 @@ jobs:
     # CNB 仅同步正式发布版本，避免 dev/预发布包推送给正式版用户
     if: needs.prepare.outputs.is_prerelease != 'true'
     runs-on: windows-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: ${{ inputs.release_tag || github.ref }}
           fetch-depth: 0
 
       - name: Download release notes & binary
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: ${{ needs.prepare.outputs.artifact_name }}
           path: dist
 
       - name: Download release notes
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: release-notes
           path: dist
@@ -554,12 +517,175 @@ jobs:
         env:
           CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
         run: |
+          $tag = "${{ needs.prepare.outputs.tag }}"
+          $isPre = ("${{ needs.prepare.outputs.is_prerelease }}" -eq "true")
+          $primaryAsset = "dist/${{ needs.prepare.outputs.exe_name }}"
+          # 1. 上传主产物（不再生成 .exe.sha256，统一使用 SHA256SUMS + latest.json）
           $argsList = @{
-            Tag       = "${{ needs.prepare.outputs.tag }}"
-            AssetPath = "dist/${{ needs.prepare.outputs.exe_name }}"
-            BodyPath  = "dist/RELEASE_NOTES.md"
+            Tag          = $tag
+            AssetPath    = $primaryAsset
+            BodyPath     = "dist/RELEASE_NOTES.md"
+            SkipChecksum = $true
           }
-          if ("${{ needs.prepare.outputs.is_prerelease }}" -eq "true") {
+          if ($isPre) {
             $argsList.Prerelease = $true
           }
           ./scripts/publish_cnb_release.ps1 @argsList
+          # 2. 上传汇总校验文件 SHA256SUMS
+          if (Test-Path -LiteralPath "dist/SHA256SUMS") {
+            ./scripts/publish_cnb_release.ps1 `
+              -Tag $tag `
+              -AssetPath "dist/SHA256SUMS" `
+              -BodyPath "dist/RELEASE_NOTES.md" `
+              -SkipChecksum
+          }
+          # 3. 正式版上传 latest.json 更新清单附件（不再生成与上传旧名 rustpin.exe / rustpin.exe.sha256）
+          if (-not $isPre) {
+            ./scripts/update_latest_json.ps1 `
+              -Tag "$tag" `
+              -Sha256Path "dist/SHA256SUMS" `
+              -ExeName "${{ needs.prepare.outputs.exe_name }}" `
+              -NotesPath "dist/RELEASE_NOTES.md" `
+              -OutputPath "dist/latest.json"
+            ./scripts/publish_cnb_release.ps1 `
+              -Tag $tag `
+              -AssetPath "dist/latest.json" `
+              -BodyPath "dist/RELEASE_NOTES.md" `
+              -SkipChecksum
+          }
+
+  sync-atomgit:
+    name: Sync Tag & Release to AtomGit
+    needs: [prepare, publish]
+    # AtomGit（CNB 备用源）仅同步正式发布版本
+    if: needs.prepare.outputs.is_prerelease != 'true'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Download Windows release artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: ${{ needs.prepare.outputs.artifact_name }}
+          path: dist
+
+      - name: Download release notes
+        uses: actions/download-artifact@v7
+        with:
+          name: release-notes
+          path: dist
+
+      - name: Sync Git tag to AtomGit
+        shell: pwsh
+        env:
+          ATOMGIT_TOKEN: ${{ secrets.ATOMGIT_TOKEN }}
+        run: |
+          $token = if ($env:ATOMGIT_TOKEN) { $env:ATOMGIT_TOKEN.Trim() } else { "" }
+          if ([string]::IsNullOrWhiteSpace($token)) {
+            Write-Host "ATOMGIT_TOKEN 未配置，跳过 AtomGit 标签同步。" -ForegroundColor Yellow
+            exit 0
+          }
+          $tag = "${{ needs.prepare.outputs.tag }}"
+          $atomgitUrl = "https://oauth2:$token@atomgit.com/Just4Pepsi/RustPin.git"
+          Write-Host "同步 Tag $tag 至 AtomGit..." -ForegroundColor Cyan
+          git push --force $atomgitUrl "refs/tags/${tag}:refs/tags/${tag}"
+
+      - name: Publish AtomGit Release
+        shell: pwsh
+        env:
+          ATOMGIT_TOKEN: ${{ secrets.ATOMGIT_TOKEN }}
+        run: |
+          $tag = "${{ needs.prepare.outputs.tag }}"
+          $isPre = ("${{ needs.prepare.outputs.is_prerelease }}" -eq "true")
+          $primaryAsset = "dist/${{ needs.prepare.outputs.exe_name }}"
+          # 1. 上传主产物
+          ./scripts/publish_atomgit_release.ps1 `
+            -Tag $tag `
+            -AssetPath $primaryAsset `
+            -BodyPath "dist/RELEASE_NOTES.md" `
+            -SkipChecksum
+          # 2. 上传汇总校验文件 SHA256SUMS
+          if (Test-Path -LiteralPath "dist/SHA256SUMS") {
+            ./scripts/publish_atomgit_release.ps1 `
+              -Tag $tag `
+              -AssetPath "dist/SHA256SUMS" `
+              -BodyPath "dist/RELEASE_NOTES.md" `
+              -SkipChecksum
+          }
+          # 3. 正式版上传 latest.json 更新清单附件
+          if (-not $isPre) {
+            ./scripts/update_latest_json.ps1 `
+              -Tag "$tag" `
+              -Sha256Path "dist/SHA256SUMS" `
+              -ExeName "${{ needs.prepare.outputs.exe_name }}" `
+              -NotesPath "dist/RELEASE_NOTES.md" `
+              -OutputPath "dist/latest.json"
+            ./scripts/publish_atomgit_release.ps1 `
+              -Tag $tag `
+              -AssetPath "dist/latest.json" `
+              -BodyPath "dist/RELEASE_NOTES.md" `
+              -SkipChecksum
+          }
+
+  notify-email:
+    name: Notify Release by Email
+    needs: [prepare, publish, sync-cnb, sync-atomgit]
+    if: success()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check mail secrets
+        id: check
+        shell: bash
+        env:
+          MAIL_USERNAME: ${{ secrets.MAIL_USERNAME }}
+          MAIL_PASSWORD: ${{ secrets.MAIL_PASSWORD }}
+        run: |
+          if [[ -n "${MAIL_USERNAME}" && -n "${MAIL_PASSWORD}" ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "未检测到 MAIL_USERNAME / MAIL_PASSWORD，跳过邮件通知。"
+          fi
+
+      - name: Download release notes
+        if: steps.check.outputs.enabled == 'true'
+        uses: actions/download-artifact@v7
+        continue-on-error: true
+        with:
+          name: release-notes
+          path: dist
+
+      - name: Send release email via QQ SMTP
+        if: steps.check.outputs.enabled == 'true'
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: smtp.qq.com
+          server_port: 465
+          secure: true
+          username: ${{ secrets.MAIL_USERNAME }}
+          password: ${{ secrets.MAIL_PASSWORD }}
+          subject: "RustPin ${{ needs.prepare.outputs.tag }} 发布通知 (${{ needs.publish.result }})"
+          to: 1744709282@qq.com
+          from: "RustPin Release <${{ secrets.MAIL_USERNAME }}>"
+          body: |
+            RustPin ${{ needs.prepare.outputs.tag }} 发布流程已结束。
+
+            - 发布通道：${{ needs.prepare.outputs.channel }}
+            - GitHub Publish：${{ needs.publish.result }}
+            - CNB 同步：${{ needs.sync-cnb.result }}
+            - AtomGit 同步：${{ needs.sync-atomgit.result }}
+
+            下载链接：
+            - GitHub: https://github.com/${{ github.repository }}/releases/tag/${{ needs.prepare.outputs.tag }}
+            - CNB: https://cnb.cool/rustpin.cnb/RustPin/-/releases/tag/${{ needs.prepare.outputs.tag }}
+            - AtomGit: https://atomgit.com/Just4Pepsi/RustPin/releases/tag/${{ needs.prepare.outputs.tag }}
+
+            Actions 运行详情：
+            https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          attachments: dist/RELEASE_NOTES.md

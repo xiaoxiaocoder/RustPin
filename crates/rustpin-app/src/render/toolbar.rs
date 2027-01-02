@@ -9,7 +9,7 @@ use crate::floating_ui::{draw_tooltip_card, measure_tooltip};
 use crate::icons::{
     draw_checkmark_icon, draw_chevron_icon, draw_external_link_icon, draw_toolbar_icon,
 };
-use crate::session::{CaptureSession, ToolbarAction, ToolbarMenu};
+use crate::session::{CaptureSession, SaveMode, ToolbarAction, ToolbarMenu};
 use crate::text::{measure_text_width, TextAlign, TextRun, TextStyle};
 use crate::theme::{ToolbarTheme, SUCCESS_GREEN, SUCCESS_SOFT};
 
@@ -30,8 +30,11 @@ fn hovered_toolbar_tooltip(
     let tip = hovered.tooltip()?;
     let rect = match hovered {
         ToolbarAction::QrCode => layout.qr_button?,
+        ToolbarAction::ToggleShapeMenu => layout.shape_chevron_rect?,
+        ToolbarAction::TogglePenMenu => layout.pen_chevron_rect?,
         ToolbarAction::ToggleArrowMenu => layout.arrow_chevron_rect?,
         ToolbarAction::ToggleTextMenu => layout.text_chevron_rect?,
+        ToolbarAction::ToggleSaveMenu => layout.save_chevron_rect?,
         _ => layout.buttons.iter().find(|b| b.action == hovered)?.rect,
     };
     if rect.is_empty() {
@@ -100,6 +103,21 @@ pub(super) fn collect_toolbar_bounds(
     );
 
     if let Some(menu) = session.toolbar_menu_layout() {
+        let menu_local = PhysicalRect::new(
+            menu.rect.x - mb.x,
+            menu.rect.y - mb.y,
+            menu.rect.width,
+            menu.rect.height,
+        );
+        push_clamped(
+            out,
+            shadow_bounds(menu_local, (3.5 * scale).round() as i32),
+            mon_local,
+        );
+        return;
+    }
+
+    if let Some(menu) = session.save_menu_layout() {
         let menu_local = PhysicalRect::new(
             menu.rect.x - mb.x,
             menu.rect.y - mb.y,
@@ -210,8 +228,9 @@ pub(super) fn draw_toolbar(
         let active = matches!(
             btn.action,
             ToolbarAction::Tool(t) if session.canvas.active_tool == Some(t)
-        ) || (btn.action == ToolbarAction::Translate
-            && session.ocr_overlay.is_active())
+        ) || (btn.action == ToolbarAction::Ocr && session.ocr_overlay.is_ocr_active())
+            || (btn.action == ToolbarAction::Translate
+                && session.ocr_overlay.is_translate_active())
             || (btn.action == ToolbarAction::ToggleWhiteboard && session.whiteboard_mode);
         let disabled = (btn.action == ToolbarAction::Undo && !session.canvas.can_undo())
             || (btn.action == ToolbarAction::ClearCanvas && !session.canvas.has_renderables());
@@ -266,8 +285,18 @@ pub(super) fn draw_toolbar(
         );
     }
 
-    // 箭头/折线 与 文本/水印 组合下拉触发小三角按钮（紧贴对应槽位右侧，隐藏时自动跳过）。
+    // 几何图形/聚光灯、画笔/荧光笔、箭头/折线、文本/水印 与 保存/快速保存 组合下拉触发小三角按钮。
     for (chev_opt, menu_kind, toggle_action) in [
+        (
+            layout.shape_chevron_rect,
+            ToolbarMenu::ShapeGroup,
+            ToolbarAction::ToggleShapeMenu,
+        ),
+        (
+            layout.pen_chevron_rect,
+            ToolbarMenu::PenGroup,
+            ToolbarAction::TogglePenMenu,
+        ),
         (
             layout.arrow_chevron_rect,
             ToolbarMenu::ArrowGroup,
@@ -277,6 +306,11 @@ pub(super) fn draw_toolbar(
             layout.text_chevron_rect,
             ToolbarMenu::TextGroup,
             ToolbarAction::ToggleTextMenu,
+        ),
+        (
+            layout.save_chevron_rect,
+            ToolbarMenu::SaveGroup,
+            ToolbarAction::ToggleSaveMenu,
         ),
     ] {
         let Some(chev_rect) = chev_opt else {
@@ -328,9 +362,13 @@ pub(super) fn draw_toolbar(
         );
 
         let group_tool = match menu.kind {
+            ToolbarMenu::ShapeGroup => session.shape_group_tool,
+            ToolbarMenu::PenGroup => session.pen_group_tool,
             ToolbarMenu::ArrowGroup => session.arrow_group_tool,
             ToolbarMenu::TextGroup => session.text_group_tool,
-            ToolbarMenu::None | ToolbarMenu::Qr => session.arrow_group_tool,
+            ToolbarMenu::None | ToolbarMenu::SaveGroup | ToolbarMenu::Qr => {
+                session.arrow_group_tool
+            }
         };
         for (kind, label, shortcut, gr) in menu.items {
             let lr = PhysicalRect::new(gr.x - mb.x, gr.y - mb.y, gr.width, gr.height);
@@ -338,7 +376,12 @@ pub(super) fn draw_toolbar(
                 || (session.canvas.active_tool.is_none() && group_tool == kind);
             let is_hov = matches!(
                 session.hovered_action,
-                Some(ToolbarAction::SelectArrowGroupTool(k) | ToolbarAction::SelectTextGroupTool(k)) if k == kind
+                Some(
+                    ToolbarAction::SelectShapeGroupTool(k)
+                        | ToolbarAction::SelectPenGroupTool(k)
+                        | ToolbarAction::SelectArrowGroupTool(k)
+                        | ToolbarAction::SelectTextGroupTool(k)
+                ) if k == kind
             );
             if is_active {
                 surface.fill_rounded_rect(lr, 8.0 * scale, crate::theme::palette().active);
@@ -389,6 +432,91 @@ pub(super) fn draw_toolbar(
                 align: TextAlign::Center,
                 color: crate::theme::palette().text_hint,
             });
+        }
+        return;
+    }
+
+    // 保存 / 快速保存 下拉切换菜单（白底圆角卡片，点击直接切换并执行对应保存）。
+    if let Some(menu) = session.save_menu_layout() {
+        let menu_local = PhysicalRect::new(
+            menu.rect.x - mb.x,
+            menu.rect.y - mb.y,
+            menu.rect.width,
+            menu.rect.height,
+        );
+        let menu_radius = 12.0 * scale;
+        surface.draw_soft_shadow(menu_local, menu_radius, (3.5 * scale).round() as i32);
+        surface.fill_rounded_rect(menu_local, menu_radius, crate::theme::palette().toolbar_bg);
+        surface.stroke_rounded_rect(
+            menu_local,
+            menu_radius,
+            theme.border_width,
+            crate::theme::palette().border,
+        );
+
+        for (mode, label, shortcut, gr) in menu.items {
+            let lr = PhysicalRect::new(gr.x - mb.x, gr.y - mb.y, gr.width, gr.height);
+            let is_active = session.save_mode == mode;
+            let is_hov = session.hovered_action == Some(ToolbarAction::SelectSaveGroupMode(mode));
+            if is_active {
+                surface.fill_rounded_rect(lr, 8.0 * scale, crate::theme::palette().active);
+            } else if is_hov {
+                surface.fill_rounded_rect(lr, 8.0 * scale, crate::theme::palette().hover);
+            }
+
+            let icon_color = if is_active {
+                crate::theme::palette().accent_text
+            } else {
+                crate::theme::palette().text
+            };
+            let action_icon = match mode {
+                SaveMode::SaveAs => ToolbarAction::Save,
+                SaveMode::QuickSave => ToolbarAction::QuickSave,
+            };
+            let icon_cx = lr.x as f32 + 19.0 * scale;
+            let icon_cy = lr.y as f32 + lr.height as f32 * 0.5;
+            draw_toolbar_icon(
+                surface,
+                action_icon,
+                icon_cx,
+                icon_cy,
+                theme.icon_scale * 0.94,
+                icon_color,
+            );
+
+            let label_x = lr.x + (36.0 * scale).round() as i32;
+            let shortcut_w = if shortcut.is_empty() {
+                0
+            } else {
+                (54.0 * scale).round() as i32
+            };
+            let label_w = (lr.width as i32
+                - (36.0 * scale).round() as i32
+                - shortcut_w
+                - (8.0 * scale).round() as i32)
+                .max(48);
+            texts.push(TextRun {
+                x: label_x,
+                y: lr.y,
+                width: label_w,
+                height: lr.height as i32,
+                text: label.into(),
+                style: TextStyle::UiRegular,
+                align: TextAlign::Left,
+                color: icon_color,
+            });
+            if !shortcut.is_empty() {
+                texts.push(TextRun {
+                    x: lr.right() - shortcut_w - (8.0 * scale).round() as i32,
+                    y: lr.y,
+                    width: shortcut_w,
+                    height: lr.height as i32,
+                    text: shortcut.into(),
+                    style: TextStyle::UiCaption,
+                    align: TextAlign::Center,
+                    color: crate::theme::palette().text_hint,
+                });
+            }
         }
         return;
     }

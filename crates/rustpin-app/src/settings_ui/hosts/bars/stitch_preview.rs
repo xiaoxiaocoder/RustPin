@@ -6,6 +6,7 @@ use crate::settings_ui::bridge::*;
 #[cfg(target_os = "windows")]
 pub(in crate::settings_ui) struct WinStitchPreview {
     pub(super) hwnd: HWND,
+    pub(super) excluded_from_capture: bool,
     mem_dc: windows::Win32::Graphics::Gdi::HDC,
     bitmap: windows::Win32::Graphics::Gdi::HBITMAP,
     prev: windows::Win32::Graphics::Gdi::HGDIOBJ,
@@ -70,8 +71,11 @@ impl WinStitchPreview {
         };
         hollow_frame::disable_window_transitions(hwnd);
         hollow_frame::set_window_cloaked(hwnd, true);
+        // 在首次显示前设置，复用该 HWND 时仍然生效，避免每次采集都要隐藏和恢复窗口。
+        let excluded_from_capture = crate::floating_ui::exclude_window_from_capture(hwnd);
         Some(Self {
             hwnd,
+            excluded_from_capture,
             mem_dc: HDC::default(),
             bitmap: HBITMAP::default(),
             prev: HGDIOBJ::default(),
@@ -182,17 +186,14 @@ impl WinStitchPreview {
         }
     }
 
-    pub(super) fn hide(&mut self) {
+    /// 标记隐藏并返回待脱锁调用 `ShowWindow(SW_HIDE)` 的窗口句柄，避免在持有 `SLINT_CTX` 借用时触发同步 Win32 消息。
+    pub(super) fn take_hide_hwnd(&mut self) -> Option<HWND> {
         if self.visible {
-            hollow_frame::set_window_cloaked(self.hwnd, true);
-            unsafe {
-                let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
-                    self.hwnd,
-                    windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
-                );
-            }
             self.visible = false;
             self.cloaked = true;
+            Some(self.hwnd)
+        } else {
+            None
         }
     }
 }

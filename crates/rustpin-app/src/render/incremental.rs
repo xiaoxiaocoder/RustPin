@@ -54,7 +54,26 @@ pub fn render_monitor_incremental(
     let mut curr_keys: [LayerKey; LAYER_COUNT] = std::array::from_fn(|_| LayerKey::None);
     let mut curr_rects: [Vec<PhysicalRect>; LAYER_COUNT] = std::array::from_fn(|_| Vec::new());
 
-    // 0: 标注画布层
+    // 0: 已捕获的独立系统光标层（垫在矢量标注下方，仅在开关开启且位于高亮区域内时绘制）
+    let visible_cursor_clip = session.visible_cursor().and_then(|cursor| {
+        let clip = session.active_highlight()?.intersect(&mb)?;
+        let inter = cursor.bounds.intersect(&clip)?;
+        Some((cursor, clip, inter))
+    });
+    if let Some((cursor, clip, inter)) = visible_cursor_clip {
+        curr_keys[LAYER_CURSOR] = LayerKey::Cursor {
+            bounds: cursor.bounds,
+            clip_global: clip,
+        };
+        curr_rects[LAYER_CURSOR].push(PhysicalRect::new(
+            inter.x - mb.x,
+            inter.y - mb.y,
+            inter.width,
+            inter.height,
+        ));
+    }
+
+    // 1: 标注画布层
     if let Some(sel) = session.selection {
         if session.canvas.has_renderables() {
             if let Some(inter) = sel.intersect(&mb) {
@@ -66,6 +85,21 @@ pub fn render_monitor_incremental(
                 };
                 curr_rects[LAYER_CANVAS].push(sel_local);
             }
+        }
+    }
+
+    // 1: 悬浮线条轮廓提示层（垫在当前选中控点下方，避免遮挡活动控点）
+    let hovered_line = session.hovered_line_outline();
+    if let Some(ref line) = hovered_line {
+        collect_hovered_line_bounds(
+            line,
+            mb,
+            scale,
+            mon_local,
+            &mut curr_rects[LAYER_HOVER_LINE],
+        );
+        if !curr_rects[LAYER_HOVER_LINE].is_empty() {
+            curr_keys[LAYER_HOVER_LINE] = LayerKey::HoveredLine(line.clone());
         }
     }
 
@@ -84,13 +118,15 @@ pub fn render_monitor_incremental(
             && !refresh_held
             && hovered_top_btn == Some(TopBadgeButton::Refresh)
             && session.refresh_tooltip_visible;
-        let corner_handle = with_handles
-            .then(|| session.selection_corner_handle())
-            .flatten();
-        let dragging_corner =
-            corner_handle.is_some() && session.drag == DragMode::AdjustingSelectionCornerRadius;
-        let hovering_corner =
-            corner_handle.is_some() && (dragging_corner || session.hovered_selection_corner);
+        let dragging_corner = session.drag == DragMode::AdjustingSelectionCornerRadius;
+        let show_corner_handle = dragging_corner || session.hovered_selection_corner;
+        let corner_handle = if with_handles && show_corner_handle {
+            session.selection_corner_handle()
+        } else {
+            None
+        };
+        let hovering_corner = corner_handle.is_some()
+            && (dragging_corner || session.hit_selection_corner_handle(session.cursor));
         curr_keys[LAYER_REGION] = LayerKey::Region {
             rect,
             with_handles,
@@ -294,8 +330,11 @@ pub fn render_monitor_incremental(
                 curr_keys[LAYER_TOOLBAR] = LayerKey::Toolbar {
                     bar_rect: layout.bar_rect,
                     active_tool: session.canvas.active_tool,
+                    shape_group_tool: session.shape_group_tool,
+                    pen_group_tool: session.pen_group_tool,
                     arrow_group_tool: session.arrow_group_tool,
                     text_group_tool: session.text_group_tool,
+                    save_quick_mode: session.save_mode == crate::session::SaveMode::QuickSave,
                     toolbar_menu: session.toolbar_menu,
                     hovered_action: session.hovered_action,
                     can_undo: session.canvas.can_undo(),
@@ -351,12 +390,33 @@ pub fn render_monitor_incremental(
                         shape_kind: c.shape_kind,
                         shape_filled: c.shape_filled,
                         shape_corner_radius: c.shape_corner_radius,
+                        spotlight_opacity: c.spotlight_opacity,
+                        spotlight_outlined: c.spotlight_outlined,
+                        highlighter_mode: c.highlighter_mode,
+                        highlighter_blend: c.highlighter_blend,
+                        highlighter_color: c.highlighter_color,
+                        highlighter_thickness: c.highlighter_thickness,
+                        highlighter_palette: c.highlighter_palette,
                         line_style: c.line_style,
                         arrow_style: c.arrow_style,
                         text_size: c.text_size,
+                        text_font: c.text_font.clone(),
                         text_bold: c.text_bold,
                         text_italic: c.text_italic,
                         text_outline: c.text_outline,
+                        font_picker_state: session.font_picker.as_ref().map(|p| {
+                            (
+                                p.query.clone(),
+                                p.select_all,
+                                p.highlight_idx,
+                                p.scroll_offset,
+                                p.hovered_idx,
+                            )
+                        }),
+                        font_scroll_dragging: matches!(
+                            session.drag,
+                            crate::session::DragMode::ScrollingFontList { .. }
+                        ),
                         watermark_text: c.watermark_text.clone(),
                         watermark_size: c.watermark_size,
                         watermark_opacity: c.watermark_opacity,
@@ -602,6 +662,12 @@ pub fn render_monitor_incremental(
     // Step D: 按严格画家顺序 0..LAYER_COUNT 仅重绘标记为 redraw 的图层。
     let mut texts = Vec::with_capacity(8);
 
+    if redraw[LAYER_CURSOR] {
+        if let Some((cursor, clip, _)) = visible_cursor_clip {
+            cursor.composite_onto_bgra(dst_bgra, w, h, PhysicalPoint::new(mb.x, mb.y), Some(clip));
+        }
+    }
+
     if redraw[LAYER_CANVAS] {
         if let Some(sel) = session.selection {
             if session.canvas.has_renderables() {
@@ -616,6 +682,12 @@ pub fn render_monitor_incremental(
         bgra: dst_bgra,
     };
 
+    if redraw[LAYER_HOVER_LINE] {
+        if let Some(ref line) = hovered_line {
+            draw_hovered_line_outline(&mut surface, line, mb, scale);
+        }
+    }
+
     if redraw[LAYER_REGION] {
         if let Some((rect, with_handles)) = region_target {
             let show_pill = session.size_editor.is_none() && !session.ocr_overlay.is_ready();
@@ -625,13 +697,15 @@ pub fn render_monitor_incremental(
                 && !session.refresh_held
                 && session.hovered_top_badge == Some(TopBadgeButton::Refresh)
                 && session.refresh_tooltip_visible;
-            let corner_handle = with_handles
-                .then(|| session.selection_corner_handle())
-                .flatten();
-            let dragging_corner =
-                corner_handle.is_some() && session.drag == DragMode::AdjustingSelectionCornerRadius;
-            let hovering_corner =
-                corner_handle.is_some() && (dragging_corner || session.hovered_selection_corner);
+            let dragging_corner = session.drag == DragMode::AdjustingSelectionCornerRadius;
+            let show_corner_handle = dragging_corner || session.hovered_selection_corner;
+            let corner_handle = if with_handles && show_corner_handle {
+                session.selection_corner_handle()
+            } else {
+                None
+            };
+            let hovering_corner = corner_handle.is_some()
+                && (dragging_corner || session.hit_selection_corner_handle(session.cursor));
             draw_region_frame(
                 &mut surface,
                 rect,

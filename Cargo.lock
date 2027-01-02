@@ -4541,7 +4541,7 @@ dependencies = [
 
 [[package]]
 name = "rustpin-app"
-version = "1.0.1"
+version = "1.0.5"
 dependencies = [
  "i-slint-backend-winit",
  "objc2 0.6.5",
@@ -4567,7 +4567,7 @@ dependencies = [
 
 [[package]]
 name = "rustpin-capture"
-version = "1.0.1"
+version = "1.0.5"
 dependencies = [
  "rustpin-core",
  "thiserror 2.0.21",
@@ -4578,7 +4578,7 @@ dependencies = [
 
 [[package]]
 name = "rustpin-core"
-version = "1.0.1"
+version = "1.0.5"
 dependencies = [
  "png",
  "thiserror 2.0.21",
@@ -4586,7 +4586,7 @@ dependencies = [
 
 [[package]]
 name = "rustpin-napi"
-version = "1.0.1"
+version = "1.0.5"
 dependencies = [
  "napi",
  "napi-build",
@@ -4598,7 +4598,7 @@ dependencies = [
 
 [[package]]
 name = "rustpin-ocr"
-version = "1.0.1"
+version = "1.0.5"
 dependencies = [
  "ort",
  "rqrr",
@@ -4610,7 +4610,7 @@ dependencies = [
 
 [[package]]
 name = "rustpin-platform"
-version = "1.0.1"
+version = "1.0.5"
 dependencies = [
  "arboard",
  "core-foundation 0.9.4",
@@ -4628,7 +4628,7 @@ dependencies = [
 
 [[package]]
 name = "rustpin-recorder"
-version = "1.0.1"
+version = "1.0.5"
 dependencies = [
  "rustpin-core",
  "tracing",
@@ -4637,7 +4637,7 @@ dependencies = [
 
 [[package]]
 name = "rustpin-stitch"
-version = "1.0.1"
+version = "1.0.5"
 dependencies = [
  "rustpin-core",
 ]

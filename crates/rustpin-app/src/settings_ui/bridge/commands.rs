@@ -16,6 +16,8 @@ use crate::settings_ui::hosts::translate::quick::QuickTranslateState;
 use crate::settings_ui::{BannerRequest, ToastAction, ToastRequest, TranslateOpenRequest};
 use crate::updater::{DownloadProgress, UpdateCheckResult};
 
+#[cfg(not(target_os = "windows"))]
+use super::PinDockWindow;
 use super::{
     ClipboardPopupWindow, CountdownOverlay, PinMenuWindow, PinWindow, QuickTranslateWindow,
     RecordBarWindow, RecordPopupWindow, RecordResultWindow, SettingsWindow, StitchBarWindow,
@@ -24,6 +26,7 @@ use super::{
 pub(in crate::settings_ui) struct SlintUiCtx {
     pub(in crate::settings_ui) win: Option<slint::Weak<SettingsWindow>>,
     pub(in crate::settings_ui) settings_visible: bool,
+    pub(in crate::settings_ui) settings_notice_timer: slint::Timer,
     /// 默认居中打开或恢复默认设置时的窗口坐标基线；若关闭前未移动超过阈值则跳过写盘。
     pub(in crate::settings_ui) settings_unchanged_pos: Option<rustpin_core::PhysicalPoint>,
     pub(in crate::settings_ui) state: std::rc::Rc<RefCell<AppConfig>>,
@@ -60,7 +63,16 @@ pub(in crate::settings_ui) struct SlintUiCtx {
     pub(in crate::settings_ui) record_result_win: Option<slint::Weak<RecordResultWindow>>,
     pub(in crate::settings_ui) record_result_path: std::rc::Rc<RefCell<Option<PathBuf>>>,
     pub(in crate::settings_ui) pin_wins: HashMap<u64, PinSlot>,
+    pub(in crate::settings_ui) pin_dock_bars: HashMap<rustpin_core::PhysicalRect, PinDockBarSlot>,
+    pub(in crate::settings_ui) pin_dock_preview: Option<u64>,
+    pub(in crate::settings_ui) pin_dock_hide_timer: slint::Timer,
+    pub(in crate::settings_ui) pin_dock_bar_hovered: bool,
+    pub(in crate::settings_ui) pin_dock_preview_hovered: bool,
+    pub(in crate::settings_ui) pin_dock_snap_monitor: Option<rustpin_core::PhysicalRect>,
     pub(in crate::settings_ui) pin_menu_win: Option<slint::Weak<PinMenuWindow>>,
+    pub(in crate::settings_ui) pin_menu_hwnd: Option<isize>,
+    pub(in crate::settings_ui) pin_menu_shown: bool,
+    pub(in crate::settings_ui) pin_menu_anchor: (i32, i32),
     pub(in crate::settings_ui) pin_menu_target: std::rc::Rc<RefCell<Option<u64>>>,
     pub(in crate::settings_ui) record_bar_win: Option<slint::Weak<RecordBarWindow>>,
     pub(in crate::settings_ui) record_bar_hwnd: Option<isize>,
@@ -82,9 +94,25 @@ pub(in crate::settings_ui) struct SlintUiCtx {
     pub(in crate::settings_ui) popup_owner_stitch: bool,
 }
 
+pub(in crate::settings_ui) enum PinWindowHandle {
+    #[cfg(target_os = "windows")]
+    DComp(std::rc::Rc<crate::settings_ui::hosts::pin::DCompPinWindow>),
+    Slint(slint::Weak<PinWindow>),
+}
+
 pub(in crate::settings_ui) struct PinSlot {
-    pub(in crate::settings_ui) win: slint::Weak<PinWindow>,
+    pub(in crate::settings_ui) win: PinWindowHandle,
     pub(in crate::settings_ui) state: std::rc::Rc<RefCell<crate::pin::PinState>>,
+}
+
+pub(in crate::settings_ui) struct PinDockBarSlot {
+    #[cfg(target_os = "windows")]
+    pub(in crate::settings_ui) win: std::rc::Rc<crate::settings_ui::hosts::pin::WinPinDockBar>,
+    #[cfg(not(target_os = "windows"))]
+    pub(in crate::settings_ui) win: slint::Weak<PinDockWindow>,
+    pub(in crate::settings_ui) shown: bool,
+    pub(in crate::settings_ui) pin_ids: Vec<u64>,
+    pub(in crate::settings_ui) scale: f32,
 }
 
 pub(in crate::settings_ui) struct TranslateSlot {
@@ -97,6 +125,8 @@ pub(in crate::settings_ui) enum UiCmd {
         cfg: Box<AppConfig>,
         tab: i32,
         history_category: Option<crate::history::HistoryCategory>,
+        auto_start_update: bool,
+        open_update_details: bool,
     },
     ShowBanner(BannerRequest),
     RefreshBannerDelay,

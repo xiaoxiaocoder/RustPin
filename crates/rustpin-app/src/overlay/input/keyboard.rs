@@ -25,6 +25,7 @@ impl OverlayShared {
         let can_dispatch = self.core.as_ref().is_some_and(|core| {
             core.session.color_picker.is_none()
                 && core.session.size_editor.is_none()
+                && !core.session.is_font_picker_open()
                 && !core.session.dragging_corner_slider
                 && !core.session.refresh_held
                 && !core.session.canvas.is_editing_text()
@@ -53,6 +54,7 @@ impl OverlayShared {
         let can_dispatch = self.core.as_ref().is_some_and(|core| {
             core.session.color_picker.is_none()
                 && core.session.size_editor.is_none()
+                && !core.session.is_font_picker_open()
                 && !core.session.dragging_corner_slider
                 && !core.session.refresh_held
                 && !core.session.canvas.is_editing_text()
@@ -102,7 +104,7 @@ impl OverlayShared {
             }
             if core.session.ocr_overlay.is_ready() {
                 self.copy_ocr_overlay_text();
-            } else if let Some(outcome) = core.session.confirm_copy_text() {
+            } else if let Some(outcome) = core.session.confirm_copy() {
                 self.finish(outcome);
             }
             return true;
@@ -112,20 +114,6 @@ impl OverlayShared {
                 return true;
             }
             if let Some(outcome) = core.session.confirm_save() {
-                self.finish(outcome);
-            }
-            return true;
-        }
-        if hit(&sc.pin) {
-            if !ok(ShortcutKey::Pin) {
-                return true;
-            }
-            if core.session.ocr_overlay.mode == crate::session::OcrOverlayMode::Translated
-                && !core.session.ocr_overlay.selection.is_empty()
-            {
-                let sel = core.session.ocr_overlay.selection;
-                self.finish(CaptureOutcome::PinTranslatedImage(sel));
-            } else if let Some(outcome) = core.session.confirm_pin() {
                 self.finish(outcome);
             }
             return true;
@@ -197,11 +185,15 @@ impl OverlayShared {
             }
             return true;
         }
+        if hit(&sc.ocr) {
+            self.activate_inline_ocr();
+            return true;
+        }
         if hit(&sc.translate) {
             if !ok(ShortcutKey::Translate) {
                 return true;
             }
-            self.toggle_inline_ocr_translate();
+            self.activate_inline_translate();
             return true;
         }
         if hit(&sc.long_screenshot) {
@@ -228,6 +220,27 @@ impl OverlayShared {
             }
             core.session.toggle_whiteboard();
             self.mark_dirty();
+            return true;
+        }
+        if hit(&sc.toggle_cursor) {
+            if let Some((enabled, applied_now)) = core.session.toggle_cursor() {
+                if applied_now {
+                    self.mark_dirty();
+                    let msg = if enabled {
+                        "已显示鼠标光标（下次截图默认开启）"
+                    } else {
+                        "已隐藏鼠标光标（下次截图默认关闭）"
+                    };
+                    crate::toast::show_pill_success(msg.into());
+                } else {
+                    let msg = if enabled {
+                        "已开启捕获鼠标光标，下次截图生效"
+                    } else {
+                        "已关闭捕获鼠标光标，下次截图生效"
+                    };
+                    crate::toast::show_pill_success(msg.into());
+                }
+            }
             return true;
         }
         false
@@ -481,6 +494,105 @@ impl OverlayShared {
             return self.take_effects();
         }
 
+        // 字体搜索下拉框打开时优先拦截所有键盘输入（避免写入正在编辑的文字标注框）。
+        if core.session.is_font_picker_open() {
+            match key {
+                OverlayKey::Escape => {
+                    core.session.close_font_picker();
+                    self.mark_dirty();
+                }
+                OverlayKey::Return => {
+                    if let Some(fam) = core
+                        .session
+                        .font_picker
+                        .as_ref()
+                        .and_then(|p| p.confirm_highlighted())
+                    {
+                        core.session.canvas.set_text_font(fam);
+                    }
+                    core.session.close_font_picker();
+                    self.mark_dirty();
+                }
+                OverlayKey::Up | OverlayKey::Down => {
+                    let delta = if key == OverlayKey::Up { -1 } else { 1 };
+                    let total = core
+                        .session
+                        .font_picker
+                        .as_ref()
+                        .map_or(0, |p| p.items().len());
+                    if core
+                        .session
+                        .font_picker
+                        .as_mut()
+                        .is_some_and(|p| p.move_highlight(delta, total))
+                    {
+                        self.mark_dirty();
+                    }
+                }
+                OverlayKey::PageUp | OverlayKey::PageDown => {
+                    let step = crate::session::FONT_LIST_MAX_VISIBLE as i32;
+                    let delta = if key == OverlayKey::PageUp {
+                        -step
+                    } else {
+                        step
+                    };
+                    let total = core
+                        .session
+                        .font_picker
+                        .as_ref()
+                        .map_or(0, |p| p.items().len());
+                    if core
+                        .session
+                        .font_picker
+                        .as_mut()
+                        .is_some_and(|p| p.move_highlight(delta, total))
+                    {
+                        self.mark_dirty();
+                    }
+                }
+                OverlayKey::Backspace => {
+                    if core
+                        .session
+                        .font_picker
+                        .as_mut()
+                        .is_some_and(|p| p.backspace())
+                    {
+                        self.mark_dirty();
+                    }
+                }
+                OverlayKey::Char(ch) if ctrl_down && ch.eq_ignore_ascii_case(&'a') => {
+                    if let Some(p) = core.session.font_picker.as_mut() {
+                        p.select_all_query();
+                        self.mark_dirty();
+                    }
+                }
+                OverlayKey::Char(ch) if ctrl_down && ch.eq_ignore_ascii_case(&'v') => {
+                    if let Ok(Some(ClipboardContent::Text(text))) = read_clipboard_content() {
+                        if core
+                            .session
+                            .font_picker
+                            .as_mut()
+                            .is_some_and(|p| p.paste_text(&text))
+                        {
+                            self.mark_dirty();
+                        }
+                    }
+                }
+                OverlayKey::Char(ch)
+                    if !ctrl_down
+                        && core
+                            .session
+                            .font_picker
+                            .as_mut()
+                            .is_some_and(|p| p.push_char(ch)) =>
+                {
+                    self.mark_dirty();
+                }
+                _ => {}
+            }
+            return self.take_effects();
+        }
+
         // 正在输入文字时，屏蔽单键快捷键：Enter 换行、Esc / Ctrl+Enter 提交、Ctrl+V 粘贴。
         if core.session.canvas.is_editing_text() {
             match key {
@@ -609,6 +721,30 @@ impl OverlayShared {
                 } else {
                     self.finish(CaptureOutcome::Cancelled);
                 }
+            }
+            OverlayKey::Char('!' | '1')
+                if shift_down && !ctrl_down && core.session.selection.is_some() =>
+            {
+                core.session.select_shape_group_tool(ToolKind::Shape);
+                self.mark_dirty();
+            }
+            OverlayKey::Char(')' | '0')
+                if shift_down && !ctrl_down && core.session.selection.is_some() =>
+            {
+                core.session.select_shape_group_tool(ToolKind::Spotlight);
+                self.mark_dirty();
+            }
+            OverlayKey::Char('%' | '5')
+                if shift_down && !ctrl_down && core.session.selection.is_some() =>
+            {
+                core.session.select_pen_group_tool(ToolKind::Pen);
+                self.mark_dirty();
+            }
+            OverlayKey::Char('^' | '6')
+                if shift_down && !ctrl_down && core.session.selection.is_some() =>
+            {
+                core.session.select_pen_group_tool(ToolKind::Highlighter);
+                self.mark_dirty();
             }
             OverlayKey::Char('@' | '2')
                 if shift_down && !ctrl_down && core.session.selection.is_some() =>

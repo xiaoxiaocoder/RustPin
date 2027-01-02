@@ -313,7 +313,7 @@ impl ActiveAnnotState {
         let hover_same_tool = match self.session.canvas.active_tool {
             Some(ToolKind::Text) => self.session.canvas.has_text_at(pt),
             Some(ToolKind::Arrow) => self.session.canvas.has_arrow_at(pt),
-            Some(ToolKind::Shape) => self.session.canvas.has_shape_at(pt),
+            Some(ToolKind::Shape | ToolKind::Spotlight) => self.session.canvas.has_shape_at(pt),
             Some(ToolKind::Polyline) => {
                 !self.session.canvas.is_drawing_polyline()
                     && self.session.canvas.has_polyline_at(pt)
@@ -337,6 +337,18 @@ impl ActiveAnnotState {
     }
 
     pub(in crate::record_ui) fn ime_target(&self) -> Option<(i32, i32, u32)> {
+        if self.session.is_font_picker_open() {
+            let sb = self.session.style_bar_layout()?;
+            let btn = sb
+                .items
+                .iter()
+                .find(|it| it.widget == crate::session::StyleWidget::FontFamilyBtn)?;
+            return Some((
+                btn.rect.x - self.bounds.x,
+                btn.rect.y - self.bounds.y,
+                btn.rect.height,
+            ));
+        }
         if self.session.canvas.editing_watermark {
             let sb = self.session.style_bar_layout()?;
             let pill = sb

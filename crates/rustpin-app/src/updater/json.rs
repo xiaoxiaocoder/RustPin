@@ -150,38 +150,55 @@ fn parse_json_string_at(json: &str, start_quote: usize) -> Option<(String, usize
     None
 }
 
+/// 从 JSON 对象顶层提取指定布尔字段（零外部依赖）。
+fn extract_json_bool(json: &str, key: &str) -> Option<bool> {
+    let idx = find_json_value_start(json, key)?;
+    let rest = json.get(idx..)?;
+    if rest.starts_with("true") {
+        Some(true)
+    } else if rest.starts_with("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 /// 统一更新清单 `latest.json` 的解析结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct LatestManifest {
     /// 规范化后的发布标签（形如 `v1.0.0`）。
     pub tag: String,
-    #[allow(dead_code)]
     pub pub_date: Option<String>,
-    #[allow(dead_code)]
     pub notes: Option<String>,
     pub sha256: Option<String>,
     pub cnb_url: Option<String>,
     pub github_url: Option<String>,
+    pub atomgit_url: Option<String>,
 }
 
 impl LatestManifest {
     /// 仅当清单中指定源的 URL 为合法 HTTPS、域名在白名单内且文件名匹配当前平台产物时才采用。
     pub fn download_override(
         &self,
-        is_cnb: bool,
+        source_key: &str,
         allowed_host: &str,
         asset_name: &str,
     ) -> (Option<String>, Option<String>) {
-        let raw_url = if is_cnb {
-            self.cnb_url.as_deref()
-        } else {
-            self.github_url.as_deref()
+        let raw_url = match source_key {
+            "cnb" => self.cnb_url.as_deref(),
+            "github" => self.github_url.as_deref(),
+            "atomgit" => self.atomgit_url.as_deref(),
+            _ => None,
         };
         let valid_url = raw_url.and_then(|url| {
             let (host, _, path) = parse_https_url(url)?;
             let path_no_query = path.split('?').next().unwrap_or(&path);
-            let file_name = path_no_query.rsplit('/').next().unwrap_or("");
-            if host.eq_ignore_ascii_case(allowed_host) && file_name == asset_name {
+            let matches_asset = if source_key == "atomgit" {
+                path_no_query.ends_with(&format!("/attach_files/{asset_name}/download"))
+            } else {
+                path_no_query.rsplit('/').next().unwrap_or("") == asset_name
+            };
+            if host.eq_ignore_ascii_case(allowed_host) && matches_asset {
                 Some(url.to_string())
             } else {
                 None
@@ -197,8 +214,28 @@ impl LatestManifest {
     }
 }
 
-/// 解析仓库根目录 `latest.json`（零外部依赖，过滤预发布与非法标签）。
-pub(super) fn parse_latest_manifest(json: &str) -> Option<LatestManifest> {
+/// 解析 AtomGit API v5 `GET /releases/latest` 响应，返回规范化的正式版标签（过滤预发布与非法标签）。
+pub(super) fn parse_atomgit_latest_release(json: &str) -> Option<String> {
+    if extract_json_bool(json, "prerelease") == Some(true) {
+        return None;
+    }
+    let raw_tag = extract_json_string(json, "tag_name")?;
+    let trimmed = raw_tag.trim();
+    if !is_safe_tag(trimmed) || trimmed.contains('-') || parse_semver(trimmed).is_none() {
+        return None;
+    }
+    if trimmed.starts_with(['v', 'V']) {
+        Some(trimmed.to_string())
+    } else {
+        Some(format!("v{trimmed}"))
+    }
+}
+
+/// 解析 Release 附件 `latest.json`（零外部依赖，过滤预发布与非法标签）。
+///
+/// 优先从 `platforms.<platform_key>` 读取当前平台的 `sha256` 与 `urls`；
+/// 若不存在 `platforms` 或未收录当前平台键，则回退兼容顶层 `sha256` / `urls`。
+pub(super) fn parse_latest_manifest(json: &str, platform_key: &str) -> Option<LatestManifest> {
     let raw_version = extract_json_string(json, "version")?;
     let trimmed = raw_version.trim();
     if !is_safe_tag(trimmed) || trimmed.contains('-') || parse_semver(trimmed).is_none() {
@@ -211,11 +248,15 @@ pub(super) fn parse_latest_manifest(json: &str) -> Option<LatestManifest> {
     };
     let pub_date = extract_json_string(json, "pub_date").filter(|s| !s.trim().is_empty());
     let notes = extract_json_string(json, "notes").filter(|s| !s.trim().is_empty());
-    let sha256 =
-        extract_json_string(json, "sha256").and_then(|s| crate::sha256::parse_sha256_text(&s));
-    let urls = extract_json_object(json, "urls");
+    let platform_obj =
+        extract_json_object(json, "platforms").and_then(|p| extract_json_object(p, platform_key));
+    let target_obj = platform_obj.unwrap_or(json);
+    let sha256 = extract_json_string(target_obj, "sha256")
+        .and_then(|s| crate::sha256::parse_sha256_text(&s));
+    let urls = extract_json_object(target_obj, "urls");
     let cnb_url = urls.and_then(|u| extract_json_string(u, "cnb"));
     let github_url = urls.and_then(|u| extract_json_string(u, "github"));
+    let atomgit_url = urls.and_then(|u| extract_json_string(u, "atomgit"));
     Some(LatestManifest {
         tag,
         pub_date,
@@ -223,6 +264,7 @@ pub(super) fn parse_latest_manifest(json: &str) -> Option<LatestManifest> {
         sha256,
         cnb_url,
         github_url,
+        atomgit_url,
     })
 }
 
@@ -249,7 +291,7 @@ pub(super) fn parse_https_url(url: &str) -> Option<(String, u16, String)> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_latest_manifest;
+    use super::{parse_atomgit_latest_release, parse_latest_manifest};
 
     #[test]
     fn parses_latest_manifest_and_validates_download_override() {
@@ -257,48 +299,122 @@ mod tests {
             "version": "1.2.0",
             "pub_date": "2026-12-28",
             "notes": "1. 修复高分屏截图偏移\n2. 优化启动速度",
-            "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-            "urls": {
-                "cnb": "https://cnb.cool/rustpin.cnb/RustPin/-/releases/download/v1.2.0/rustpin.exe",
-                "github": "https://github.com/just4pepsi/RustPin/releases/download/v1.2.0/rustpin.exe"
+            "platforms": {
+                "windows-x64": {
+                    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                    "urls": {
+                        "cnb": "https://cnb.cool/rustpin.cnb/RustPin/-/releases/download/v1.2.0/rustpin-windows-x64.exe",
+                        "github": "https://github.com/just4pepsi/RustPin/releases/download/v1.2.0/rustpin-windows-x64.exe",
+                        "atomgit": "https://api.atomgit.com/api/v5/repos/Just4Pepsi/RustPin/releases/v1.2.0/attach_files/rustpin-windows-x64.exe/download"
+                    }
+                },
+                "macos-arm64": {
+                    "sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+                    "urls": {
+                        "cnb": "https://cnb.cool/rustpin.cnb/RustPin/-/releases/download/v1.2.0/rustpin-macos-arm64",
+                        "github": "https://github.com/just4pepsi/RustPin/releases/download/v1.2.0/rustpin-macos-arm64"
+                    }
+                }
             }
         }"#;
-        let manifest = parse_latest_manifest(json).expect("manifest should parse");
-        assert_eq!(manifest.tag, "v1.2.0");
-        assert_eq!(manifest.pub_date.as_deref(), Some("2026-12-28"));
+        let win = parse_latest_manifest(json, "windows-x64").expect("win manifest should parse");
+        assert_eq!(win.tag, "v1.2.0");
+        assert_eq!(win.pub_date.as_deref(), Some("2026-12-28"));
         assert_eq!(
-            manifest.notes.as_deref(),
+            win.notes.as_deref(),
             Some("1. 修复高分屏截图偏移\n2. 优化启动速度")
         );
-        let (cnb_url, cnb_sha) = manifest.download_override(true, "cnb.cool", "rustpin.exe");
+        let (cnb_url, cnb_sha) =
+            win.download_override("cnb", "cnb.cool", "rustpin-windows-x64.exe");
         assert_eq!(
             cnb_url.as_deref(),
-            Some("https://cnb.cool/rustpin.cnb/RustPin/-/releases/download/v1.2.0/rustpin.exe")
+            Some(
+                "https://cnb.cool/rustpin.cnb/RustPin/-/releases/download/v1.2.0/rustpin-windows-x64.exe"
+            )
         );
         assert_eq!(
             cnb_sha.as_deref(),
             Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
         );
+        let (atom_url, atom_sha) =
+            win.download_override("atomgit", "api.atomgit.com", "rustpin-windows-x64.exe");
+        assert_eq!(
+            atom_url.as_deref(),
+            Some("https://api.atomgit.com/api/v5/repos/Just4Pepsi/RustPin/releases/v1.2.0/attach_files/rustpin-windows-x64.exe/download")
+        );
+        assert_eq!(
+            atom_sha.as_deref(),
+            Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+        );
+
+        let mac = parse_latest_manifest(json, "macos-arm64").expect("mac manifest should parse");
+        assert_eq!(
+            mac.download_override("github", "github.com", "rustpin-macos-arm64"),
+            (
+                Some(
+                    "https://github.com/just4pepsi/RustPin/releases/download/v1.2.0/rustpin-macos-arm64"
+                        .into()
+                ),
+                Some("fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210".into()),
+            )
+        );
         // 平台产物名不匹配或域名不在白名单时必须丢弃覆盖地址与 sha256。
         assert_eq!(
-            manifest.download_override(true, "cnb.cool", "rustpin-macos-arm64"),
+            win.download_override("cnb", "cnb.cool", "rustpin-macos-arm64"),
             (None, None)
         );
         assert_eq!(
-            manifest.download_override(true, "evil.example", "rustpin.exe"),
+            win.download_override("cnb", "evil.example", "rustpin-windows-x64.exe"),
             (None, None)
+        );
+        // 未收录的新平台不得误取其他平台的 sha256 或地址。
+        let linux =
+            parse_latest_manifest(json, "linux-x64").expect("linux manifest should still parse");
+        assert_eq!(linux.sha256, None);
+        assert_eq!(linux.cnb_url, None);
+    }
+
+    #[test]
+    fn parses_atomgit_latest_release_and_filters_prerelease() {
+        assert_eq!(
+            parse_atomgit_latest_release(r#"{"tag_name":"v1.2.3","prerelease":false}"#),
+            Some("v1.2.3".into())
+        );
+        assert_eq!(
+            parse_atomgit_latest_release(r#"{"tag_name":"v1.2.3-dev.1","prerelease":false}"#),
+            None
+        );
+        assert_eq!(
+            parse_atomgit_latest_release(r#"{"tag_name":"v1.2.3","prerelease":true}"#),
+            None
+        );
+    }
+
+    #[test]
+    fn parses_legacy_single_platform_manifest() {
+        let json = r#"{
+            "version": "1.0.1",
+            "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "urls": {
+                "github": "https://github.com/just4pepsi/RustPin/releases/download/v1.0.1/rustpin-windows-x64.exe"
+            }
+        }"#;
+        let manifest = parse_latest_manifest(json, "windows-x64").expect("legacy should parse");
+        assert_eq!(
+            manifest.sha256.as_deref(),
+            Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
         );
     }
 
     #[test]
     fn rejects_invalid_or_prerelease_manifest_versions() {
         assert_eq!(
-            parse_latest_manifest(r#"{"version":"v1.0.0"}"#).map(|m| m.tag),
+            parse_latest_manifest(r#"{"version":"v1.0.0"}"#, "windows-x64").map(|m| m.tag),
             Some("v1.0.0".into())
         );
-        assert!(parse_latest_manifest(r#"{"version":"1.2.0-beta.1"}"#).is_none());
-        assert!(parse_latest_manifest(r#"{"version":"../1.2.0"}"#).is_none());
-        assert!(parse_latest_manifest(r#"{"version":"invalid"}"#).is_none());
-        assert!(parse_latest_manifest(r#"{"pub_date":"2026-12-28"}"#).is_none());
+        assert!(parse_latest_manifest(r#"{"version":"1.2.0-beta.1"}"#, "windows-x64").is_none());
+        assert!(parse_latest_manifest(r#"{"version":"../1.2.0"}"#, "windows-x64").is_none());
+        assert!(parse_latest_manifest(r#"{"version":"invalid"}"#, "windows-x64").is_none());
+        assert!(parse_latest_manifest(r#"{"pub_date":"2026-12-28"}"#, "windows-x64").is_none());
     }
 }

@@ -52,18 +52,20 @@ pub struct SystemShortcuts {
     pub save: String,
     pub undo: String,
     pub redo: String,
-    pub pin: String,
     pub select_all: String,
+    pub pin_dock: String,
     // 截图与标注
     pub toggle_snap: String,
     pub restore_selection: String,
     pub repeat_selection: String,
     pub ruler: String,
     pub copy_color: String,
+    pub ocr: String,
     pub translate: String,
     pub long_screenshot: String,
     pub record_selection: String,
     pub toggle_whiteboard: String,
+    pub toggle_cursor: String,
     // 录屏控制（默认全部留空）
     pub rec_toggle: String,
     pub rec_pause: String,
@@ -80,17 +82,19 @@ impl Default for SystemShortcuts {
             save: "Ctrl+S".into(),
             undo: "Ctrl+Z".into(),
             redo: "Ctrl+Y".into(),
-            pin: "F2".into(),
             select_all: "Ctrl+A".into(),
+            pin_dock: "D".into(),
             toggle_snap: "Tab".into(),
             restore_selection: "R".into(),
             repeat_selection: "Shift+R".into(),
             ruler: "M".into(),
             copy_color: "C".into(),
+            ocr: "O".into(),
             translate: "T".into(),
             long_screenshot: "L".into(),
             record_selection: "G".into(),
             toggle_whiteboard: "B".into(),
+            toggle_cursor: String::new(),
             rec_toggle: String::new(),
             rec_pause: String::new(),
             rec_system_audio: String::new(),
@@ -102,6 +106,7 @@ impl Default for SystemShortcuts {
 }
 
 static RUNTIME_SYS_SHORTCUTS: OnceLock<RwLock<SystemShortcuts>> = OnceLock::new();
+static RUNTIME_PIN_HOTKEY: OnceLock<RwLock<String>> = OnceLock::new();
 
 /// 刷新全局只读缓存（启动及配置变更时调用，避免渲染与输入路径重复读盘）。
 pub fn sync_runtime_system_shortcuts(shortcuts: &SystemShortcuts) {
@@ -117,6 +122,22 @@ pub fn current_system_shortcuts() -> SystemShortcuts {
     lock.read().map(|g| g.clone()).unwrap_or_default()
 }
 
+/// 刷新统一贴图全局热键缓存（供截图引导面板与图像编辑器读取）。
+pub fn sync_runtime_pin_hotkey(hotkey: &str) {
+    let lock = RUNTIME_PIN_HOTKEY.get_or_init(|| RwLock::new(DEFAULT_PIN_HOTKEY.into()));
+    if let Ok(mut guard) = lock.write() {
+        *guard = hotkey.to_string();
+    }
+}
+
+/// 获取当前生效的统一贴图快捷键（默认 `F3`）。
+pub fn current_pin_hotkey() -> String {
+    let lock = RUNTIME_PIN_HOTKEY.get_or_init(|| RwLock::new(DEFAULT_PIN_HOTKEY.into()));
+    lock.read()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| DEFAULT_PIN_HOTKEY.into())
+}
+
 /// 所有可配置快捷键项的元数据描述符。
 #[derive(Debug, Clone, Copy)]
 pub struct ShortcutMeta {
@@ -126,7 +147,7 @@ pub struct ShortcutMeta {
 }
 
 pub const ALL_SHORTCUTS: &[ShortcutMeta] = &[
-    // 全局快捷键（13 项）
+    // 全局快捷键（13 项，按「截图 → 贴图 → 录屏与辅助工具」顺序排列）
     ShortcutMeta {
         id: "global_capture",
         label: "开始截图",
@@ -148,6 +169,21 @@ pub const ALL_SHORTCUTS: &[ShortcutMeta] = &[
         scope: ShortcutScope::Global,
     },
     ShortcutMeta {
+        id: "global_pin",
+        label: "贴图",
+        scope: ShortcutScope::Global,
+    },
+    ShortcutMeta {
+        id: "global_toggle_pins",
+        label: "显示 / 隐藏所有贴图",
+        scope: ShortcutScope::Global,
+    },
+    ShortcutMeta {
+        id: "global_restore_pin",
+        label: "恢复上次关闭的贴图",
+        scope: ShortcutScope::Global,
+    },
+    ShortcutMeta {
         id: "global_record",
         label: "屏幕录制",
         scope: ShortcutScope::Global,
@@ -160,21 +196,6 @@ pub const ALL_SHORTCUTS: &[ShortcutMeta] = &[
     ShortcutMeta {
         id: "global_image_editor",
         label: "图片编辑",
-        scope: ShortcutScope::Global,
-    },
-    ShortcutMeta {
-        id: "global_pin",
-        label: "剪贴板贴图",
-        scope: ShortcutScope::Global,
-    },
-    ShortcutMeta {
-        id: "global_toggle_pins",
-        label: "显示 / 隐藏所有贴图",
-        scope: ShortcutScope::Global,
-    },
-    ShortcutMeta {
-        id: "global_restore_pin",
-        label: "恢复上次关闭的贴图",
         scope: ShortcutScope::Global,
     },
     ShortcutMeta {
@@ -192,7 +213,12 @@ pub const ALL_SHORTCUTS: &[ShortcutMeta] = &[
         label: "快捷翻译",
         scope: ShortcutScope::Global,
     },
-    // 系统 · 通用操作（6 项）
+    // 系统 · 通用操作（5 项，已将选区贴图合并至全局「贴图」）
+    ShortcutMeta {
+        id: "sys_select_all",
+        label: "全选",
+        scope: ShortcutScope::SystemCommon,
+    },
     ShortcutMeta {
         id: "sys_copy",
         label: "复制",
@@ -214,16 +240,11 @@ pub const ALL_SHORTCUTS: &[ShortcutMeta] = &[
         scope: ShortcutScope::SystemCommon,
     },
     ShortcutMeta {
-        id: "sys_pin",
-        label: "贴图",
+        id: "sys_pin_dock",
+        label: "图片贴边",
         scope: ShortcutScope::SystemCommon,
     },
-    ShortcutMeta {
-        id: "sys_select_all",
-        label: "全选",
-        scope: ShortcutScope::SystemCommon,
-    },
-    // 系统 · 截图与标注（9 项）
+    // 系统 · 截图与标注（11 项）
     ShortcutMeta {
         id: "sys_toggle_snap",
         label: "切换窗口吸附",
@@ -250,8 +271,13 @@ pub const ALL_SHORTCUTS: &[ShortcutMeta] = &[
         scope: ShortcutScope::SystemCapture,
     },
     ShortcutMeta {
+        id: "sys_ocr",
+        label: "识别文字",
+        scope: ShortcutScope::SystemCapture,
+    },
+    ShortcutMeta {
         id: "sys_translate",
-        label: "翻译 / OCR 贴字",
+        label: "翻译",
         scope: ShortcutScope::SystemCapture,
     },
     ShortcutMeta {
@@ -267,6 +293,11 @@ pub const ALL_SHORTCUTS: &[ShortcutMeta] = &[
     ShortcutMeta {
         id: "sys_toggle_whiteboard",
         label: "切换白板",
+        scope: ShortcutScope::SystemCapture,
+    },
+    ShortcutMeta {
+        id: "sys_toggle_cursor",
+        label: "显隐鼠标光标",
         scope: ShortcutScope::SystemCapture,
     },
     // 系统 · 录屏控制（6 项）
@@ -325,17 +356,19 @@ pub fn get_shortcut_value<'a>(cfg: &'a AppConfig, id: &str) -> Option<&'a str> {
         "sys_save" => &cfg.sys_shortcuts.save,
         "sys_undo" => &cfg.sys_shortcuts.undo,
         "sys_redo" => &cfg.sys_shortcuts.redo,
-        "sys_pin" => &cfg.sys_shortcuts.pin,
         "sys_select_all" => &cfg.sys_shortcuts.select_all,
+        "sys_pin_dock" => &cfg.sys_shortcuts.pin_dock,
         "sys_toggle_snap" => &cfg.sys_shortcuts.toggle_snap,
         "sys_restore_selection" => &cfg.sys_shortcuts.restore_selection,
         "sys_repeat_selection" => &cfg.sys_shortcuts.repeat_selection,
         "sys_ruler" => &cfg.sys_shortcuts.ruler,
         "sys_copy_color" => &cfg.sys_shortcuts.copy_color,
+        "sys_ocr" => &cfg.sys_shortcuts.ocr,
         "sys_translate" => &cfg.sys_shortcuts.translate,
         "sys_long_screenshot" => &cfg.sys_shortcuts.long_screenshot,
         "sys_record_selection" => &cfg.sys_shortcuts.record_selection,
         "sys_toggle_whiteboard" => &cfg.sys_shortcuts.toggle_whiteboard,
+        "sys_toggle_cursor" => &cfg.sys_shortcuts.toggle_cursor,
         "sys_rec_toggle" => &cfg.sys_shortcuts.rec_toggle,
         "sys_rec_pause" => &cfg.sys_shortcuts.rec_pause,
         "sys_rec_system_audio" => &cfg.sys_shortcuts.rec_system_audio,
@@ -366,17 +399,19 @@ pub fn set_shortcut_value(cfg: &mut AppConfig, id: &str, value: String) -> bool 
         "sys_save" => &mut cfg.sys_shortcuts.save,
         "sys_undo" => &mut cfg.sys_shortcuts.undo,
         "sys_redo" => &mut cfg.sys_shortcuts.redo,
-        "sys_pin" => &mut cfg.sys_shortcuts.pin,
         "sys_select_all" => &mut cfg.sys_shortcuts.select_all,
+        "sys_pin_dock" => &mut cfg.sys_shortcuts.pin_dock,
         "sys_toggle_snap" => &mut cfg.sys_shortcuts.toggle_snap,
         "sys_restore_selection" => &mut cfg.sys_shortcuts.restore_selection,
         "sys_repeat_selection" => &mut cfg.sys_shortcuts.repeat_selection,
         "sys_ruler" => &mut cfg.sys_shortcuts.ruler,
         "sys_copy_color" => &mut cfg.sys_shortcuts.copy_color,
+        "sys_ocr" => &mut cfg.sys_shortcuts.ocr,
         "sys_translate" => &mut cfg.sys_shortcuts.translate,
         "sys_long_screenshot" => &mut cfg.sys_shortcuts.long_screenshot,
         "sys_record_selection" => &mut cfg.sys_shortcuts.record_selection,
         "sys_toggle_whiteboard" => &mut cfg.sys_shortcuts.toggle_whiteboard,
+        "sys_toggle_cursor" => &mut cfg.sys_shortcuts.toggle_cursor,
         "sys_rec_toggle" => &mut cfg.sys_shortcuts.rec_toggle,
         "sys_rec_pause" => &mut cfg.sys_shortcuts.rec_pause,
         "sys_rec_system_audio" => &mut cfg.sys_shortcuts.rec_system_audio,
@@ -745,12 +780,18 @@ mod tests {
         assert_eq!(parsed.sys_shortcuts.copy, "Alt+C");
         assert_eq!(parsed.sys_shortcuts.rec_system_audio, "MouseX2");
 
-        // 旧版无 shortcuts_v2 标记且包含废弃 hotkey_capture_extra 字段的配置应平滑迁移默认值
-        let legacy =
-            "hotkey_capture = \"\"\nhotkey_capture_extra = \"F2|Ctrl+F1\"\nhotkey_pin = \"\"\n";
+        // 旧版配置已将 translate 改为 O 且无 ocr 字段时，升级后应避免默认 O 与之冲突
+        let custom_trans = "shortcuts_v2 = true\n[system_shortcuts]\ntranslate = \"O\"\n";
+        let upgraded_ocr = AppConfig::from_toml_str(custom_trans);
+        assert_eq!(upgraded_ocr.sys_shortcuts.translate, "O");
+        assert_eq!(upgraded_ocr.sys_shortcuts.ocr, "");
+
+        // 旧版无 shortcuts_v2 标记且包含废弃 hotkey_capture_extra 与 system_shortcuts.pin 的配置应平滑迁移
+        let legacy = "hotkey_capture = \"\"\nhotkey_capture_extra = \"F2|Ctrl+F1\"\nhotkey_pin = \"\"\n[system_shortcuts]\npin = \"F2\"\n";
         let migrated = AppConfig::from_toml_str(legacy);
         assert_eq!(migrated.hotkey_capture, DEFAULT_CAPTURE_HOTKEY);
         assert_eq!(migrated.hotkey_pin, DEFAULT_PIN_HOTKEY);
+        assert!(shortcut_meta("sys_pin").is_none());
         assert_eq!(
             migrated.hotkey_clipboard_popup,
             DEFAULT_CLIPBOARD_POPUP_HOTKEY
@@ -784,5 +825,32 @@ mod tests {
         assert_eq!(upgraded.hotkey_clipboard_popup, "Alt+V");
         assert_eq!(upgraded.hotkey_quick_translate, "Alt+C");
         assert_eq!(upgraded.translation_target_lang, "fr");
+    }
+
+    #[test]
+    fn default_shortcuts_are_omitted_from_toml_and_overrides_persist() {
+        let default_toml = AppConfig::default().to_toml_string();
+        assert!(!default_toml.contains("hotkey_capture ="));
+        assert!(!default_toml.contains("hotkey_pin ="));
+        assert!(!default_toml.contains("[system_shortcuts]"));
+
+        let mut custom = AppConfig::default();
+        custom.hotkey_capture.clear();
+        custom.sys_shortcuts.ocr = "Alt+O".into();
+        custom.sys_shortcuts.translate.clear();
+        let custom_toml = custom.to_toml_string();
+        assert!(custom_toml.contains("hotkey_capture = \"\""));
+        assert!(!custom_toml.contains("hotkey_pin ="));
+        assert!(custom_toml.contains("[system_shortcuts]"));
+        assert!(custom_toml.contains("ocr = \"Alt+O\""));
+        assert!(custom_toml.contains("translate = \"\""));
+        assert!(!custom_toml.contains("copy ="));
+
+        let parsed = AppConfig::from_toml_str(&custom_toml);
+        assert_eq!(parsed.hotkey_capture, "");
+        assert_eq!(parsed.hotkey_pin, DEFAULT_PIN_HOTKEY);
+        assert_eq!(parsed.sys_shortcuts.ocr, "Alt+O");
+        assert_eq!(parsed.sys_shortcuts.translate, "");
+        assert_eq!(parsed.sys_shortcuts.copy, "Ctrl+C");
     }
 }

@@ -4,7 +4,9 @@ mod commands;
 mod dispatch;
 mod win32;
 
-pub(in crate::settings_ui) use commands::{PinSlot, SlintUiCtx, TranslateSlot, UiCmd};
+pub(in crate::settings_ui) use commands::{
+    PinDockBarSlot, PinSlot, PinWindowHandle, SlintUiCtx, TranslateSlot, UiCmd,
+};
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
@@ -64,14 +66,12 @@ pub(in crate::settings_ui) use super::hosts::translate::ocr_window::bgra_to_slin
 pub(in crate::settings_ui) use dispatch::drain_ui_cmds;
 pub(in crate::settings_ui) use win32::{
     active_renderer_summary, apply_window_app_icon, apply_window_dark_titlebar,
-    refresh_all_window_icons_on_slint_thread, select_slint_backend, sync_palette,
-    sync_toolbar_spec,
+    refresh_all_window_icons_on_slint_thread, schedule_apply_settings_window_chrome,
+    select_slint_backend, sync_palette, sync_toolbar_spec,
 };
 
 pub(in crate::settings_ui) const REPO_URL: &str = "https://github.com/just4pepsi/RustPin";
 pub(in crate::settings_ui) const ISSUES_URL: &str = "https://github.com/just4pepsi/RustPin/issues";
-pub(in crate::settings_ui) const RELEASES_URL: &str =
-    "https://github.com/just4pepsi/RustPin/releases";
 pub(in crate::settings_ui) const FEEDBACK_URL: &str = "https://docs.qq.com/doc/DSmdNaGpNaGxtaHJR";
 
 type SaveCallback = Box<dyn Fn(AppConfig) -> (ActiveHotkeys, Option<String>) + 'static>;
@@ -149,6 +149,35 @@ pub fn update_is_busy() -> bool {
 
 pub fn is_recording_hotkey() -> bool {
     RECORDING_HOTKEY.load(Ordering::SeqCst)
+}
+
+pub(in crate::settings_ui) fn show_settings_notice(
+    win: &SettingsWindow,
+    text: impl Into<String>,
+    is_error: bool,
+) {
+    let msg = text.into();
+    win.set_notice_text(msg.clone().into());
+    win.set_notice_is_error(is_error);
+    SLINT_CTX.with(|slot| {
+        if let Some(ctx) = slot.borrow().as_ref() {
+            ctx.settings_notice_timer.stop();
+            if !msg.is_empty() {
+                let weak = win.as_weak();
+                let ms = if is_error { 3200 } else { 2200 };
+                ctx.settings_notice_timer.start(
+                    slint::TimerMode::SingleShot,
+                    std::time::Duration::from_millis(ms),
+                    move || {
+                        if let Some(w) = weak.upgrade() {
+                            w.set_notice_text("".into());
+                            w.set_notice_is_error(false);
+                        }
+                    },
+                );
+            }
+        }
+    });
 }
 
 pub fn refresh_theme_if_open() {
@@ -428,7 +457,7 @@ pub(crate) fn set_pins_topmost_suspended(suspend: bool) {
 }
 
 pub(crate) fn show_record_bar(snap: crate::record_ui::RecordBarSnapshot) {
-    if SLINT_STARTED.load(Ordering::SeqCst) && SLINT_CTX.with(|slot| slot.borrow().is_some()) {
+    if can_run_inline_on_slint_thread() {
         show_record_bar_on_slint_thread(snap);
         return;
     }
@@ -436,22 +465,22 @@ pub(crate) fn show_record_bar(snap: crate::record_ui::RecordBarSnapshot) {
 }
 
 pub(crate) fn hide_record_bar() {
+    if can_run_inline_on_slint_thread() {
+        hide_record_bar_on_slint_thread();
+        return;
+    }
     if SLINT_STARTED.load(Ordering::SeqCst) {
-        if SLINT_CTX.with(|slot| slot.borrow().is_some()) {
-            hide_record_bar_on_slint_thread();
-        } else {
-            enqueue_ui_cmd(UiCmd::HideRecordBar);
-        }
+        enqueue_ui_cmd(UiCmd::HideRecordBar);
     }
 }
 
 pub(crate) fn raise_record_bar_topmost() {
+    if can_run_inline_on_slint_thread() {
+        raise_record_bar_topmost_on_slint_thread();
+        return;
+    }
     if SLINT_STARTED.load(Ordering::SeqCst) {
-        if SLINT_CTX.with(|slot| slot.borrow().is_some()) {
-            raise_record_bar_topmost_on_slint_thread();
-        } else {
-            enqueue_ui_cmd(UiCmd::RaiseRecordBarTopmost);
-        }
+        enqueue_ui_cmd(UiCmd::RaiseRecordBarTopmost);
     }
 }
 
@@ -628,6 +657,41 @@ pub fn open_window_with_history_category(
     history_category: Option<crate::history::HistoryCategory>,
     on_saved: impl Fn(AppConfig) -> (ActiveHotkeys, Option<String>) + 'static,
 ) -> Result<(), PlatformError> {
+    open_window_inner(
+        current,
+        initial_tab,
+        history_category,
+        false,
+        false,
+        on_saved,
+    )
+}
+
+pub fn open_window_about(
+    current: &AppConfig,
+    _active_hotkeys: ActiveHotkeys,
+    auto_start_update: bool,
+    open_update_details: bool,
+    on_saved: impl Fn(AppConfig) -> (ActiveHotkeys, Option<String>) + 'static,
+) -> Result<(), PlatformError> {
+    open_window_inner(
+        current,
+        crate::settings_ui::TAB_ABOUT,
+        None,
+        auto_start_update,
+        open_update_details,
+        on_saved,
+    )
+}
+
+fn open_window_inner(
+    current: &AppConfig,
+    initial_tab: i32,
+    history_category: Option<crate::history::HistoryCategory>,
+    auto_start_update: bool,
+    open_update_details: bool,
+    on_saved: impl Fn(AppConfig) -> (ActiveHotkeys, Option<String>) + 'static,
+) -> Result<(), PlatformError> {
     SAVE_CALLBACK.with(|slot| {
         *slot.borrow_mut() = Some(Box::new(on_saved));
     });
@@ -637,6 +701,8 @@ pub fn open_window_with_history_category(
         cfg: Box::new(current.clone()),
         tab: initial_tab,
         history_category,
+        auto_start_update,
+        open_update_details,
     };
     if let Err(err) = dispatch_or_start_res(cmd) {
         IS_OPEN.store(false, Ordering::SeqCst);
@@ -658,6 +724,7 @@ fn init_slint_ctx_on_current_thread() {
         *slot.borrow_mut() = Some(SlintUiCtx {
             win: None,
             settings_visible: false,
+            settings_notice_timer: slint::Timer::default(),
             settings_unchanged_pos: None,
             state: std::rc::Rc::new(RefCell::new(AppConfig::default())),
             reset_confirm: std::rc::Rc::new(RefCell::new(false)),
@@ -694,7 +761,16 @@ fn init_slint_ctx_on_current_thread() {
             record_result_win: None,
             record_result_path: std::rc::Rc::new(RefCell::new(None)),
             pin_wins: HashMap::new(),
+            pin_dock_bars: HashMap::new(),
+            pin_dock_preview: None,
+            pin_dock_hide_timer: slint::Timer::default(),
+            pin_dock_bar_hovered: false,
+            pin_dock_preview_hovered: false,
+            pin_dock_snap_monitor: None,
             pin_menu_win: None,
+            pin_menu_hwnd: None,
+            pin_menu_shown: false,
+            pin_menu_anchor: (0, 0),
             pin_menu_target: std::rc::Rc::new(RefCell::new(None)),
             record_bar_win: None,
             record_bar_hwnd: None,

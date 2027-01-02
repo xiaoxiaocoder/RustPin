@@ -258,8 +258,10 @@ pub fn run(options: CaptureOnceOptions) -> i32 {
                 }
                 slot.finished = true;
                 if let Some(overlay) = slot.overlay.take() {
-                    let (snapshot, outcome, _prefs, corner_level) = overlay.take_result();
-                    slot.result = Some((snapshot, outcome, corner_level));
+                    // dev 起 take_result 返回 OverlayResult 结构体，一次性模式只取画布/结果/圆角档位，
+                    // 标注偏好与鼠标光标偏好的持久化交给常驻会话路径，这里不写回配置。
+                    let result = overlay.take_result();
+                    slot.result = Some((result.snapshot, result.outcome, result.corner_level));
                 }
                 settings_ui::quit_event_loop();
             },
@@ -382,9 +384,14 @@ fn start_overlay(config: &AppConfig, options: &CaptureOnceOptions) -> Result<Act
             quick_copy_mode: false,
             record_select_mode: false,
             demo_canvas_mode: false,
+            // 一次性模式不做鼠标光标叠加与快速保存下拉：光标由宿主在桌面侧处理，
+            // 快速保存模式仍沿用配置，供工具栏展示正确的保存态。
+            captured_cursor: None,
+            show_cursor: false,
             last_selection: config.last_selection,
             initial_selection: None,
             initial_corner_radius: u32::from(config.pin_corner_radius.min(100)),
+            save_quick_mode: config.save_quick_mode,
             annotation_prefs: config.annotation.clone(),
             pin_viewport: None,
             ocr_config: config.to_ocr_config(),
@@ -405,7 +412,6 @@ fn outcome_rect(outcome: &CaptureOutcome) -> Option<PhysicalRect> {
         | CaptureOutcome::SaveImage(rect)
         | CaptureOutcome::PinImage(rect)
         | CaptureOutcome::PinTranslatedImage(rect)
-        | CaptureOutcome::CopyText(rect)
         | CaptureOutcome::TranslateImage(rect)
         | CaptureOutcome::LongScreenshot(rect)
         | CaptureOutcome::RecordScreen(rect) => Some(*rect),

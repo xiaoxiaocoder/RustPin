@@ -42,9 +42,9 @@ impl AnnotationCanvas {
         d_end <= head_r || d_start <= head_r
     }
 
-    /// 判断点是否命中画布上任意已有箭头（供箭头模式下悬浮指针反馈）。
-    pub fn has_arrow_at(&self, pt: PhysicalPoint) -> bool {
-        self.items.iter().any(|item| match item {
+    /// 查找光标命中的最上层已有箭头索引（供悬浮高亮与点击选中复用同一套判定）。
+    pub fn find_arrow_at(&self, pt: PhysicalPoint) -> Option<usize> {
+        self.items.iter().rposition(|item| match item {
             Annotation::Arrow {
                 start,
                 end,
@@ -56,21 +56,26 @@ impl AnnotationCanvas {
         })
     }
 
+    /// 判断点是否命中画布上任意已有箭头（供箭头模式下悬浮指针反馈）。
+    pub fn has_arrow_at(&self, pt: PhysicalPoint) -> bool {
+        self.find_arrow_at(pt).is_some()
+    }
+
+    /// 返回当前已选中的箭头图元索引。
+    pub fn active_arrow_index(&self) -> Option<usize> {
+        if self.active_tool != Some(ToolKind::Arrow) || self.draft.is_some() {
+            return None;
+        }
+        let idx = self.last_drawn_index?;
+        matches!(self.items.get(idx), Some(Annotation::Arrow { .. })).then_some(idx)
+    }
+
     /// 点击画布上任意已有箭头时将其重新选中，并同步样式条参数（箭头样式、颜色、粗细）。
     pub fn select_arrow_at(
         &mut self,
         pt: PhysicalPoint,
     ) -> Option<(PhysicalPoint, PhysicalPoint, Option<PhysicalPoint>)> {
-        let idx = self.items.iter().rposition(|item| match item {
-            Annotation::Arrow {
-                start,
-                end,
-                control,
-                thickness,
-                ..
-            } => Self::arrow_hit_for_select(*start, *end, *control, *thickness, pt),
-            _ => false,
-        })?;
+        let idx = self.find_arrow_at(pt)?;
         self.last_drawn_index = Some(idx);
         if let Annotation::Arrow {
             start,
@@ -274,6 +279,7 @@ impl AnnotationCanvas {
                     fixed_width,
                     text,
                     font_size,
+                    font_family,
                     bold,
                     italic,
                     ..
@@ -284,6 +290,7 @@ impl AnnotationCanvas {
                         *fixed_width,
                         text,
                         *font_size,
+                        font_family,
                         *bold,
                         *italic,
                         false,
@@ -318,6 +325,7 @@ impl AnnotationCanvas {
             text,
             color,
             font_size,
+            font_family,
             bold,
             italic,
             outline,
@@ -327,6 +335,7 @@ impl AnnotationCanvas {
         };
         self.color = color;
         self.text_size = font_size;
+        self.text_font = font_family.clone();
         self.text_bold = bold;
         self.text_italic = italic;
         self.text_outline = outline;
@@ -337,6 +346,7 @@ impl AnnotationCanvas {
             text,
             color,
             font_size,
+            font_family,
             bold,
             italic,
             outline,
@@ -440,6 +450,11 @@ impl AnnotationCanvas {
         }
     }
 
+    pub fn set_text_font(&mut self, family: String) {
+        self.text_font = family;
+        self.sync_active_text();
+    }
+
     pub fn toggle_text_bold(&mut self) {
         self.text_bold = !self.text_bold;
         self.sync_active_text();
@@ -455,15 +470,17 @@ impl AnnotationCanvas {
         self.sync_active_text();
     }
 
-    /// 将当前样式条的加粗/斜体/描边/字号/颜色同步应用到整个活动文本框的所有内容（不偏移文本框左上角位置）。
+    /// 将当前样式条的字体/加粗/斜体/描边/字号/颜色同步应用到整个活动文本框的所有内容（不偏移文本框左上角位置）。
     fn sync_active_text(&mut self) {
         if let Some(edit) = self.editing_text.as_mut() {
+            edit.font_family = self.text_font.clone();
             edit.bold = self.text_bold;
             edit.italic = self.text_italic;
             edit.outline = self.text_outline;
             edit.font_size = self.text_size;
             edit.color = self.color;
         } else if let Some(Annotation::Text {
+            font_family,
             bold,
             italic,
             outline,
@@ -472,6 +489,7 @@ impl AnnotationCanvas {
             ..
         }) = self.last_drawn_index.and_then(|i| self.items.get_mut(i))
         {
+            *font_family = self.text_font.clone();
             *bold = self.text_bold;
             *italic = self.text_italic;
             *outline = self.text_outline;
@@ -512,7 +530,22 @@ impl AnnotationCanvas {
             Some(ToolKind::Eraser) => {
                 self.eraser_size = (value.round() as u32).clamp(6, 100);
             }
-            Some(ToolKind::Shape | ToolKind::Pen | ToolKind::Arrow | ToolKind::Polyline) => {
+            Some(ToolKind::Highlighter) => {
+                let next = (value.round() as u32).clamp(4, 100);
+                self.highlighter_thickness = next;
+                if let Some(Annotation::Highlighter { thickness, .. }) =
+                    self.last_drawn_index.and_then(|i| self.items.get_mut(i))
+                {
+                    *thickness = next as f32;
+                }
+            }
+            Some(
+                ToolKind::Shape
+                | ToolKind::Spotlight
+                | ToolKind::Pen
+                | ToolKind::Arrow
+                | ToolKind::Polyline,
+            ) => {
                 let next = value.round().clamp(1.0, 100.0);
                 self.thickness = next;
                 self.sync_last_thickness(next);
@@ -528,6 +561,15 @@ impl AnnotationCanvas {
             self.sync_active_watermark();
             return;
         }
+        if self.active_tool == Some(ToolKind::Highlighter) {
+            self.highlighter_color = color;
+            if let Some(Annotation::Highlighter { color: c, .. }) =
+                self.last_drawn_index.and_then(|i| self.items.get_mut(i))
+            {
+                *c = color;
+            }
+            return;
+        }
         self.color = color;
         if let Some(d) = self.polyline_draft.as_mut() {
             d.color = color;
@@ -539,9 +581,11 @@ impl AnnotationCanvas {
         if let Some(item) = self.last_drawn_index.and_then(|i| self.items.get_mut(i)) {
             match item {
                 Annotation::Shape { color: c, .. }
+                | Annotation::Spotlight { color: c, .. }
                 | Annotation::Arrow { color: c, .. }
                 | Annotation::Polyline { color: c, .. }
                 | Annotation::Pen { color: c, .. }
+                | Annotation::Highlighter { color: c, .. }
                 | Annotation::Text { color: c, .. }
                 | Annotation::Step { color: c, .. } => *c = color,
                 Annotation::Mosaic { .. } | Annotation::Watermark { .. } => {}
@@ -602,7 +646,33 @@ impl AnnotationCanvas {
                 self.eraser_size = next;
                 changed
             }
-            Some(ToolKind::Shape | ToolKind::Pen | ToolKind::Arrow | ToolKind::Polyline) => {
+            Some(ToolKind::Highlighter) => {
+                let step = if self.highlighter_thickness < 12 {
+                    1
+                } else if self.highlighter_thickness < 30 {
+                    2
+                } else {
+                    4
+                };
+                let next = (self.highlighter_thickness as i32 + delta * step).clamp(4, 100) as u32;
+                let changed = next != self.highlighter_thickness;
+                self.highlighter_thickness = next;
+                if changed {
+                    if let Some(Annotation::Highlighter { thickness, .. }) =
+                        self.last_drawn_index.and_then(|i| self.items.get_mut(i))
+                    {
+                        *thickness = next as f32;
+                    }
+                }
+                changed
+            }
+            Some(
+                ToolKind::Shape
+                | ToolKind::Spotlight
+                | ToolKind::Pen
+                | ToolKind::Arrow
+                | ToolKind::Polyline,
+            ) => {
                 let step = if self.thickness < 12.0 {
                     1.0
                 } else if self.thickness < 30.0 {
@@ -630,6 +700,7 @@ impl AnnotationCanvas {
         }
         if let Some(
             Annotation::Shape { thickness, .. }
+            | Annotation::Spotlight { thickness, .. }
             | Annotation::Arrow { thickness, .. }
             | Annotation::Polyline { thickness, .. }
             | Annotation::Pen { thickness, .. },

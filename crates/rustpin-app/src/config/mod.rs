@@ -13,12 +13,13 @@ mod toml_io;
 mod toolbar;
 
 #[allow(unused_imports)]
-pub use keys::{normalize_theme_color, parse_theme_color};
+pub use keys::{normalize_theme_color, parse_theme_color, HistoryRetention, NotificationMode};
 pub use migrate::DataDirSwitchOutcome;
 pub use shortcuts::{
-    current_system_shortcuts, find_shortcut_conflict, matches_system_key, matches_system_mouse,
-    reset_global_shortcuts, reset_system_shortcuts, set_shortcut_value, shortcut_meta,
-    sync_runtime_system_shortcuts, KeyAllowList, ShortcutKey, SystemShortcuts,
+    current_pin_hotkey, current_system_shortcuts, find_shortcut_conflict, matches_system_key,
+    matches_system_mouse, reset_global_shortcuts, reset_system_shortcuts, set_shortcut_value,
+    shortcut_meta, sync_runtime_pin_hotkey, sync_runtime_system_shortcuts, KeyAllowList,
+    ShortcutKey, SystemShortcuts,
 };
 pub use toolbar::{
     current_demo_toolbar_visible_actions, current_record_toolbar_visible_slots,
@@ -47,7 +48,8 @@ use rustpin_platform::{
 };
 
 use crate::canvas::{
-    ArrowStyle, LineStyle, MosaicEffect, ShapeKind, StepFormat, StrokeMode, COLOR_PALETTE,
+    ArrowStyle, BlendMode, LineStyle, MosaicEffect, ShapeKind, StepFormat, StrokeMode,
+    COLOR_PALETTE, DEFAULT_HIGHLIGHTER_COLOR, DEFAULT_SPOTLIGHT_OPACITY,
 };
 
 use self::migrate::resolve_initial_data_dir;
@@ -67,6 +69,7 @@ pub struct AnnotationPrefs {
     pub line_style: LineStyle,
     pub arrow_style: ArrowStyle,
     pub text_size: u32,
+    pub text_font: String,
     pub text_bold: bool,
     pub text_italic: bool,
     pub text_outline: bool,
@@ -86,6 +89,14 @@ pub struct AnnotationPrefs {
     pub watermark_spacing: u32,
     pub arrow_group_polyline: bool,
     pub text_group_watermark: bool,
+    pub shape_group_spotlight: bool,
+    pub pen_group_highlighter: bool,
+    pub spotlight_opacity: u8,
+    pub spotlight_outlined: bool,
+    pub highlighter_color: Rgba,
+    pub highlighter_mode: StrokeMode,
+    pub highlighter_blend: BlendMode,
+    pub highlighter_thickness: u32,
 }
 
 impl Default for AnnotationPrefs {
@@ -100,6 +111,7 @@ impl Default for AnnotationPrefs {
             line_style: LineStyle::Solid,
             arrow_style: ArrowStyle::OpenSingle,
             text_size: 50,
+            text_font: String::new(),
             text_bold: true,
             text_italic: false,
             text_outline: true,
@@ -119,6 +131,14 @@ impl Default for AnnotationPrefs {
             watermark_spacing: 90,
             arrow_group_polyline: false,
             text_group_watermark: false,
+            shape_group_spotlight: false,
+            pen_group_highlighter: false,
+            spotlight_opacity: DEFAULT_SPOTLIGHT_OPACITY,
+            spotlight_outlined: false,
+            highlighter_color: DEFAULT_HIGHLIGHTER_COLOR,
+            highlighter_mode: StrokeMode::Brush,
+            highlighter_blend: BlendMode::Multiply,
+            highlighter_thickness: 12,
         }
     }
 }
@@ -130,6 +150,8 @@ pub const DEFAULT_SAVE_NAME_TEMPLATE: &str = "RustPin_{{YYYY-MM-DD_HH-mm-ss}}";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppConfig {
     pub auto_save: bool,
+    /// 工具栏「保存」主按钮是否默认执行快速保存（直存到 `save_dir`，关闭时为弹出另存为对话框）。
+    pub save_quick_mode: bool,
     pub save_dir: String,
     /// 自动保存与录屏文件名模板（不含扩展名），支持 `{{YYYY}}`、`{{MM}}`、`{{DD}}`、`{{HH}}`、`{{mm}}`、`{{ss}}`、`{{date}}`、`{{time}}`、`{{datetime}}`、`{{timestamp}}`。
     pub save_name_template: String,
@@ -140,7 +162,10 @@ pub struct AppConfig {
     pub pin_border_width: u8,
     /// 贴图与 F1 截图统一的圆角档位（`0..=100`，对应 `0..=200px` 物理圆角，`0` 表示直角）。
     pub pin_corner_radius: u8,
+    /// 双击贴图行为：`none`（无）/ `dock`（图片贴边）/ `copy`（复制图片）/ `copy_and_close`（复制并关闭）/ `close`（关闭图片）。
     pub pin_double_click: String,
+    /// 拖动贴图到屏幕顶边时的自动收起行为：`none`（无）/ `snap`（吸附）。
+    pub pin_top_edge_dock: String,
     pub pin_default_topmost: bool,
     pub ocr_engine: String,
     pub ocr_fallback_windows: bool,
@@ -205,6 +230,10 @@ pub struct AppConfig {
     pub auto_start_exe: String,
     /// 是否在启动进入系统托盘后显示提示通知。
     pub notify_on_startup: bool,
+    /// 常规成功/完成通知方式：`silent` / `icon_check` / `popup`（默认 `popup`，兼容旧版本）。
+    pub notification_mode: String,
+    /// 历史记录保留时长：`7d`（7 天）/ `30d`（30 天）/ `forever`（永久，默认）。
+    pub history_retention: String,
     /// 界面主题模式：`light` / `dark` / `system`。
     pub theme_mode: String,
     /// 系统主强调色（`#RRGGBB`），驱动按钮、开关、选区高亮与工具栏激活态。
@@ -251,12 +280,17 @@ pub struct AppConfig {
     pub last_check_time: u64,
     /// 跳过提醒的版本标签。
     pub skipped_version: String,
+    /// 最近一次已弹窗提醒并进入冷却的版本标签（仅非空时写入）。
+    pub update_snoozed_version: String,
+    /// 该版本下次允许再次弹窗提醒的 Unix 时间戳（秒，仅非零时写入）。
+    pub update_snooze_until: u64,
     /// 更新源条件请求缓存标识。
     pub update_etag: String,
     /// 下次自动重试时间及连续失败次数。
     pub update_retry_at: u64,
     pub update_failures: u8,
     pub show_shortcut_guide: bool,
+    pub capture_cursor: bool,
     pub default_window_snap: bool,
     pub hotkey_capture: String,
     pub hotkey_quick_copy: String,
@@ -307,6 +341,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             auto_save: false,
+            save_quick_mode: false,
             save_dir: default_save_dir().to_string_lossy().into_owned(),
             save_name_template: DEFAULT_SAVE_NAME_TEMPLATE.into(),
             pin_card_style: "elevated".into(),
@@ -314,6 +349,7 @@ impl Default for AppConfig {
             pin_border_width: 1,
             pin_corner_radius: 0,
             pin_double_click: "close".into(),
+            pin_top_edge_dock: "none".into(),
             pin_default_topmost: true,
             record_delay_secs: 0,
             record_format: "mp4".into(),
@@ -365,6 +401,8 @@ impl Default for AppConfig {
             run_as_admin: false,
             auto_start_exe: String::new(),
             notify_on_startup: true,
+            notification_mode: NotificationMode::default().as_key().into(),
+            history_retention: HistoryRetention::default().as_key().into(),
             theme_mode: "system".into(),
             theme_accent: crate::theme::DEFAULT_ACCENT_HEX.into(),
             app_icon: "default".into(),
@@ -388,10 +426,13 @@ impl Default for AppConfig {
             update_check_interval: "daily".into(),
             last_check_time: 0,
             skipped_version: String::new(),
+            update_snoozed_version: String::new(),
+            update_snooze_until: 0,
             update_etag: String::new(),
             update_retry_at: 0,
             update_failures: 0,
             show_shortcut_guide: true,
+            capture_cursor: false,
             default_window_snap: false,
             hotkey_capture: DEFAULT_CAPTURE_HOTKEY.into(),
             hotkey_quick_copy: DEFAULT_QUICK_COPY_HOTKEY.into(),
@@ -670,19 +711,13 @@ impl AppConfig {
         }
     }
 
-    /// 按当前命名模板生成自动保存截图的文件名（不含目录）。
-    pub fn format_auto_save_filename(&self) -> String {
-        let stem = self.render_save_name_stem();
-        format!("{stem}.png")
-    }
-
     /// 按当前命名模板生成录屏成品文件名（不含目录）。
     pub fn format_record_filename(&self, ext: &str) -> String {
         let stem = self.render_save_name_stem();
-        format!("{stem}_Record.{ext}")
+        format!("{stem}.{ext}")
     }
 
-    fn render_save_name_stem(&self) -> String {
+    pub fn render_save_name_stem(&self) -> String {
         let local_stamp = local_datetime_stamp();
         let unix_ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -875,6 +910,22 @@ fn default_save_dir() -> PathBuf {
     AppConfig::default_app_data_dir().join("pictures")
 }
 
+/// 在 `dir` 下生成不覆盖已有文件的 PNG 路径；重名时依次追加 `_2`、`_3`……后缀。
+pub fn unique_png_path(dir: &Path, stem: &str) -> PathBuf {
+    let candidate = dir.join(format!("{stem}.png"));
+    if !candidate.exists() {
+        return candidate;
+    }
+    let mut index = 2u32;
+    loop {
+        let next = dir.join(format!("{stem}_{index}.png"));
+        if !next.exists() {
+            return next;
+        }
+        index = index.saturating_add(1);
+    }
+}
+
 #[cfg(test)]
 mod save_name_tests {
     use super::*;
@@ -909,5 +960,41 @@ mod save_name_tests {
             render_save_name_template("", "2026-12-28_11-38-28", 0),
             "RustPin_2026-12-28_11-38-28"
         );
+    }
+
+    #[test]
+    fn unique_png_path_appends_suffix_on_collision() {
+        let dir = std::env::temp_dir().join(format!(
+            "rustpin_unique_save_test_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let p1 = unique_png_path(&dir, "RustPin_test");
+        assert_eq!(p1, dir.join("RustPin_test.png"));
+        fs::write(&p1, b"1").unwrap();
+
+        let p2 = unique_png_path(&dir, "RustPin_test");
+        assert_eq!(p2, dir.join("RustPin_test_2.png"));
+        fs::write(&p2, b"2").unwrap();
+
+        let p3 = unique_png_path(&dir, "RustPin_test");
+        assert_eq!(p3, dir.join("RustPin_test_3.png"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_quick_mode_roundtrips_toml() {
+        let mut cfg = AppConfig::default();
+        assert!(!cfg.save_quick_mode);
+        cfg.save_quick_mode = true;
+        let toml = cfg.to_toml_string();
+        assert!(toml.contains("save_quick_mode = true"));
+        let parsed = AppConfig::from_toml_str(&toml);
+        assert!(parsed.save_quick_mode);
     }
 }

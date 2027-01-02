@@ -51,7 +51,6 @@ pub fn unsupported_message(feature: &str) -> String {
 pub fn unsupported_outcome(outcome: &CaptureOutcome) -> Option<&'static str> {
     match outcome {
         CaptureOutcome::PinImage(_) | CaptureOutcome::PinTranslatedImage(_) if !PIN => Some("贴图"),
-        CaptureOutcome::CopyText(_) if !TEXT_RECOGNITION => Some("文字识别"),
         CaptureOutcome::TranslateImage(_) if !TRANSLATE => Some("翻译"),
         CaptureOutcome::LongScreenshot(_) if !LONG_SCREENSHOT => Some("长截图"),
         CaptureOutcome::RecordScreen(_) if !RECORD_SCREEN => Some("录屏"),

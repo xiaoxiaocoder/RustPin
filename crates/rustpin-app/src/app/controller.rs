@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use rustpin_capture::capture_desktop;
+use rustpin_capture::{capture_desktop, capture_system_cursor};
 use rustpin_core::{CapturedFrame, PhysicalPoint, PhysicalRect};
 use rustpin_platform::{
     enumerate_monitors, enumerate_visible_windows, wait_compositor_frame, write_image_to_clipboard,
@@ -15,8 +15,8 @@ use tracing::{error, info, warn};
 
 use super::capture::{capture_image, current_cursor_pos_fallback, place_frame_onto_snapshot};
 use super::{
-    on_bg_update_timer, on_delayed_capture_timer, AppController, GlobalHotkeySet,
-    DELAYED_CAPTURE_TICK,
+    on_bg_update_timer, on_delayed_capture_timer, on_tray_check_timer, AppController,
+    GlobalHotkeySet, DELAYED_CAPTURE_TICK,
 };
 use crate::config::AppConfig;
 use crate::history::{HistoryCategory, HistoryStore};
@@ -78,9 +78,42 @@ impl AppController {
         }
     }
 
-    pub(super) fn refresh_tray_tooltip(&self) {
+    pub(super) fn refresh_tray_tooltip(&mut self) {
+        if self.tray_check_active {
+            // 正在展示托盘对勾完成态时暂不覆盖，待定时器到期恢复时统一刷新 tooltip 与更新红点。
+            return;
+        }
         let tooltip = self.build_tray_tooltip();
         self.tray.update_tooltip(&tooltip);
+        let has_update = self.visible_available_update().is_some();
+        if self.last_tray_update_badge != has_update {
+            self.last_tray_update_badge = has_update;
+            app_icon::apply_tray_icon_with_badge(&mut self.tray, &self.config.app_icon, has_update);
+        }
+    }
+
+    /// 将系统托盘图标临时切换为「淡化原图 + 居中对勾」完成态，并在指定毫秒后自动还原。
+    pub(super) fn flash_tray_check(&mut self, duration_ms: u32, tooltip_hint: Option<String>) {
+        self.tray_check_active = true;
+        app_icon::apply_tray_check_icon(&mut self.tray, &self.config.app_icon);
+        if let Some(hint) = tooltip_hint {
+            self.tray.update_tooltip(&hint);
+        }
+        self.tray_check_timer.start(
+            slint::TimerMode::SingleShot,
+            Duration::from_millis(duration_ms as u64),
+            on_tray_check_timer,
+        );
+    }
+
+    /// 结束托盘对勾完成态，精准恢复当前应用图标、更新红点角标与 tooltip。
+    pub(super) fn restore_tray_after_check(&mut self) {
+        self.tray_check_active = false;
+        let tooltip = self.build_tray_tooltip();
+        self.tray.update_tooltip(&tooltip);
+        let has_update = self.visible_available_update().is_some();
+        self.last_tray_update_badge = has_update;
+        app_icon::apply_tray_icon_with_badge(&mut self.tray, &self.config.app_icon, has_update);
     }
 
     pub(super) fn schedule_bg_update_check(&self, delay: Duration) {
@@ -120,9 +153,21 @@ impl AppController {
         let auto_check_changed = self.config.update_check_interval != next.update_check_interval;
         let update_source_changed = self.config.update_source != next.update_source;
         let expected_history_dir = AppConfig::app_data_dir().join("history");
+        let retention_changed = self.config.history_retention != next.history_retention;
         if self.history.root() != expected_history_dir {
             self.history = HistoryStore::open(expected_history_dir);
+            self.history
+                .prune_expired(config::HistoryRetention::from_key(&next.history_retention));
             history_ui::refresh_if_open();
+        } else if retention_changed {
+            self.history.reload();
+            let pruned = self
+                .history
+                .prune_expired(config::HistoryRetention::from_key(&next.history_retention));
+            if pruned > 0 {
+                history_ui::refresh_if_open();
+                settings_ui::refresh_clipboard_popup_if_open();
+            }
         }
         let app_icon_changed = self.config.app_icon != next.app_icon;
         pin::apply_pin_preferences(
@@ -131,6 +176,7 @@ impl AppController {
             next.pin_border_width,
             next.pin_corner_radius,
             &next.pin_double_click,
+            &next.pin_top_edge_dock,
             next.pin_default_topmost,
         );
         // 注意：设置页回调可能已提前更新全局 AppearanceState，因此需同时比对配置快照，
@@ -157,15 +203,30 @@ impl AppController {
             &next.demo_toolbar_order,
             &next.demo_toolbar_hidden,
         );
-        if app_icon_changed || theme_changed || next.app_icon == "custom" {
-            app_icon::apply_tray_icon(&mut self.tray, &next.app_icon);
+        let next_notify_mode = config::NotificationMode::from_key(&next.notification_mode);
+        toast::set_notification_mode(next_notify_mode);
+        let cancel_tray_check =
+            self.tray_check_active && next_notify_mode != config::NotificationMode::IconCheck;
+        if app_icon_changed || theme_changed || next.app_icon == "custom" || cancel_tray_check {
+            self.tray_check_timer.stop();
+            self.tray_check_active = false;
+            let has_update = self.visible_available_update().is_some();
+            self.last_tray_update_badge = has_update;
+            app_icon::apply_tray_icon_with_badge(&mut self.tray, &next.app_icon, has_update);
         }
         self.config = next;
+        if cancel_tray_check {
+            let tooltip = self.build_tray_tooltip();
+            self.tray.update_tooltip(&tooltip);
+        }
         if let Err(err) = self.config.save() {
             warn!("failed to persist applied config: {err}");
         }
         if translation_changed {
             settings_ui::sync_quick_translate_config(&self.config.to_translation_config());
+        }
+        if hotkeys_changed {
+            config::sync_runtime_pin_hotkey(&self.config.hotkey_pin);
         }
         if sys_shortcuts_changed {
             config::sync_runtime_system_shortcuts(&self.config.sys_shortcuts);
@@ -231,7 +292,8 @@ impl AppController {
             if let Err(err) = std::fs::create_dir_all(&dir) {
                 error!(dir = %dir.display(), "failed to create auto-save dir: {err}");
             } else {
-                let path = dir.join(self.config.format_auto_save_filename());
+                let stem = self.config.render_save_name_stem();
+                let path = crate::config::unique_png_path(&dir, &stem);
                 match std::fs::write(&path, &prepared.png_bytes) {
                     Ok(()) => info!(path = %path.display(), "auto-saved screenshot"),
                     Err(err) => error!(path = %path.display(), "auto-save PNG failed: {err}"),
@@ -262,7 +324,8 @@ impl AppController {
             if let Err(err) = std::fs::create_dir_all(&dir) {
                 error!(dir = %dir.display(), "failed to create auto-save dir: {err}");
             } else {
-                let path = dir.join(self.config.format_auto_save_filename());
+                let path =
+                    crate::config::unique_png_path(&dir, &self.config.render_save_name_stem());
                 match frame.encode_png() {
                     Ok(bytes) => {
                         if let Err(err) = std::fs::write(&path, bytes) {
@@ -346,7 +409,12 @@ impl AppController {
                 return;
             }
         };
-        let snapshot = match capture_desktop(&monitors) {
+        let cursor = if self.config.capture_cursor {
+            capture_system_cursor()
+        } else {
+            None
+        };
+        let mut snapshot = match capture_desktop(&monitors) {
             Ok(frame) => frame,
             Err(err) => {
                 error!("fullscreen capture failed: {err}");
@@ -354,6 +422,9 @@ impl AppController {
                 return;
             }
         };
+        if let Some(cur) = cursor {
+            cur.composite_onto_frame(&mut snapshot);
+        }
         self.capture_fullscreen_with_snapshot(monitors, snapshot);
     }
 
@@ -431,8 +502,15 @@ impl AppController {
         };
         let monitors_ms = t0.elapsed().as_millis();
 
-        // 在创建 Overlay 之前先采集可见窗口轮廓并冻结桌面帧，防止抢占焦点导致悬浮弹窗消失。
+        // 仅在开启「截图时捕获鼠标光标」且非录屏/演示模式时抓取触发瞬间的系统光标快照；
+        // 默认关闭时完全跳过光标抓取，零额外开销且不影响既有截图行为。
         let t1 = Instant::now();
+        let captured_cursor =
+            if self.config.capture_cursor && !record_select_mode && !demo_canvas_mode {
+                capture_system_cursor()
+            } else {
+                None
+            };
         let snapshot = match capture_desktop(&monitors) {
             Ok(frame) => frame,
             Err(err) => {
@@ -444,6 +522,7 @@ impl AppController {
         self.start_overlay_with_snapshot_timed(
             monitors,
             snapshot,
+            captured_cursor,
             quick_copy_mode,
             record_select_mode,
             demo_canvas_mode,
@@ -468,9 +547,15 @@ impl AppController {
             return;
         }
         let now = Instant::now();
+        let captured_cursor = if self.config.capture_cursor && !record_select_mode {
+            capture_system_cursor()
+        } else {
+            None
+        };
         self.start_overlay_with_snapshot_timed(
             monitors,
             snapshot,
+            captured_cursor,
             quick_copy_mode,
             record_select_mode,
             false,
@@ -485,6 +570,7 @@ impl AppController {
         &mut self,
         monitors: Vec<rustpin_core::MonitorInfo>,
         snapshot: CapturedFrame,
+        captured_cursor: Option<rustpin_core::CapturedCursor>,
         quick_copy_mode: bool,
         record_select_mode: bool,
         demo_canvas_mode: bool,
@@ -510,6 +596,8 @@ impl AppController {
                 quick_copy_mode,
                 record_select_mode,
                 demo_canvas_mode,
+                captured_cursor,
+                show_cursor: self.config.capture_cursor && !record_select_mode && !demo_canvas_mode,
                 last_selection: self.config.last_selection,
                 initial_selection: None,
                 initial_corner_radius: if record_select_mode || demo_canvas_mode {
@@ -517,6 +605,7 @@ impl AppController {
                 } else {
                     u32::from(self.config.pin_corner_radius.min(100))
                 },
+                save_quick_mode: self.config.save_quick_mode,
                 annotation_prefs: self.config.annotation.clone(),
                 pin_viewport: None,
                 ocr_config: self.config.to_ocr_config(),
@@ -593,9 +682,12 @@ impl AppController {
                 quick_copy_mode: false,
                 record_select_mode: false,
                 demo_canvas_mode: false,
+                captured_cursor: None,
+                show_cursor: false,
                 last_selection: self.config.last_selection,
                 initial_selection,
                 initial_corner_radius: 0,
+                save_quick_mode: self.config.save_quick_mode,
                 annotation_prefs: self.config.annotation.clone(),
                 pin_viewport,
                 ocr_config: self.config.to_ocr_config(),
