@@ -60,3 +60,11 @@ windows = { workspace = true, features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# 自建 Slint 平台：把 winit 的激活策略显式定为 Accessory，避免裸可执行文件被当成前台应用。
+i-slint-backend-winit = "1.19"
+# 蒙层窗口需要把 NSWindow 层级提到 screenSaver（否则 macOS 会把窗口挤到菜单栏下方，整屏贴合会少掉顶部）。
+objc2 = { version = "0.6", default-features = false, features = ["std"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSArray"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSView", "NSWindow"] }

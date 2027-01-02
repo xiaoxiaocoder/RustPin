@@ -342,7 +342,13 @@ pub struct NativeOverlayResult {
     pub app_path: String,
 }
 
+/// 一次性蒙层子进程的可执行文件名：Windows 是 `rustpin.exe`，macOS 是裸二进制 `rustpin`。
 #[cfg(target_os = "windows")]
+const OVERLAY_EXE: &str = "rustpin.exe";
+#[cfg(target_os = "macos")]
+const OVERLAY_EXE: &str = "rustpin";
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 fn png_size(path: &std::path::Path) -> Option<(u32, u32)> {
     use std::io::Read;
     let mut file = std::fs::File::open(path).ok()?;
@@ -356,9 +362,9 @@ fn png_size(path: &std::path::Path) -> Option<(u32, u32)> {
     Some((width, height))
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 fn resolve_app_path(explicit: Option<String>) -> Option<std::path::PathBuf> {
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     if let Some(path) = explicit {
         if !path.trim().is_empty() {
             return Some(PathBuf::from(path));
@@ -369,12 +375,10 @@ fn resolve_app_path(explicit: Option<String>) -> Option<std::path::PathBuf> {
             return Some(PathBuf::from(path));
         }
     }
-    if let Ok(paths) = std::env::var("PATH") {
-        for dir in paths.split(';') {
-            if dir.trim().is_empty() {
-                continue;
-            }
-            let candidate = Path::new(dir).join("rustpin.exe");
+    // `split_paths` 自己处理平台分隔符（Windows `;`、macOS `:`），不用手写。
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let candidate = dir.join(OVERLAY_EXE);
             if candidate.is_file() {
                 return Some(candidate);
             }
@@ -383,13 +387,15 @@ fn resolve_app_path(explicit: Option<String>) -> Option<std::path::PathBuf> {
     None
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 fn run_native_overlay(options: &NativeOverlayOptions) -> Result<NativeOverlayResult> {
+    #[cfg(target_os = "windows")]
     use std::os::windows::process::CommandExt;
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
-    /// `CREATE_NO_WINDOW`：不要给 Electron 弹一个黑色控制台。
+    /// `CREATE_NO_WINDOW`：不要给 Electron 弹一个黑色控制台（仅 Windows 需要）。
+    #[cfg(target_os = "windows")]
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     let app = resolve_app_path(options.app_path.clone()).ok_or_else(|| {
@@ -418,8 +424,10 @@ fn run_native_overlay(options: &NativeOverlayOptions) -> Result<NativeOverlayRes
     command
         .arg("--capture-overlay")
         .arg("--output")
-        .arg(&output)
-        .creation_flags(CREATE_NO_WINDOW);
+        .arg(&output);
+    // 只有 Windows 需要免控制台；macOS 的 GUI 子进程不弹终端。
+    #[cfg(target_os = "windows")]
+    command.creation_flags(CREATE_NO_WINDOW);
     if options.copy.unwrap_or(false) {
         command.arg("--copy");
     }
@@ -547,17 +555,17 @@ fn run_native_overlay(options: &NativeOverlayOptions) -> Result<NativeOverlayRes
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 fn run_native_overlay(_options: &NativeOverlayOptions) -> Result<NativeOverlayResult> {
     Err(Error::from_reason(
-        "captureNativeOverlay 只在 Windows 上可用：其他平台请直接用 captureDisplay/captureRegion + 自绘蒙层",
+        "captureNativeOverlay 只在 Windows / macOS 上可用：其他平台请直接用 captureDisplay/captureRegion + 自绘蒙层",
     ))
 }
 
-/// 调起 RustPin 的**原生**框选蒙层（Windows），选好并标注后返回 PNG 路径。
+/// 调起 RustPin 的**原生**框选蒙层（Windows / macOS），选好并标注后返回 PNG 路径。
 ///
 /// 这是「宿主要和 RustPin 桌面版完全一致的截图体验」时的入口：
-/// 蒙层由 `rustpin.exe` 的 Win32 窗口绘制，结果是合成好标注的 PNG。
+/// 蒙层由 `rustpin.exe`（Windows）或 `rustpin`（macOS）的窗口绘制，结果是合成好标注的 PNG。
 #[napi]
 pub fn capture_native_overlay(options: NativeOverlayOptions) -> Result<NativeOverlayResult> {
     run_native_overlay(&options)

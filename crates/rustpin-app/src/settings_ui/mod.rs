@@ -9,6 +9,11 @@ mod bridge;
 mod hosts;
 mod settings;
 
+/// macOS：进程一起手就把自己降级为无 Dock 图标的后台应用（其它平台空实现）。
+pub(crate) fn suppress_dock_icon_at_startup() {
+    hosts::overlay::suppress_dock_icon_at_startup();
+}
+
 use rustpin_platform::PlatformError;
 
 use crate::config::AppConfig;

@@ -26,19 +26,27 @@ pub fn capabilities() -> BackendCapabilities {
 }
 
 /// 枚举当前所有活动显示器（坐标为全局物理像素，主屏左上角为原点）。
+///
+/// `xcap` 在 macOS 上按 point 报几何，这里统一乘缩放比换算成物理像素，
+/// 保证 `bounds` 与抓屏帧的像素尺寸一致（Retina 下 1440×900 pt → 2880×1800 px）。
 pub fn enumerate_displays() -> Result<Vec<MonitorInfo>, CaptureError> {
     let mut out = Vec::new();
     for monitor in Monitor::all()? {
-        let width = monitor.width()?;
-        let height = monitor.height()?;
+        let scale = monitor.scale_factor().unwrap_or(1.0).max(1.0);
+        let width = (monitor.width()? as f32 * scale).round() as u32;
+        let height = (monitor.height()? as f32 * scale).round() as u32;
         if width == 0 || height == 0 {
             continue;
         }
-        let scale = monitor.scale_factor().unwrap_or(1.0).max(1.0);
         out.push(MonitorInfo {
             id: monitor.id()? as usize,
             name: monitor.name().unwrap_or_else(|_| "Display".to_string()),
-            bounds: PhysicalRect::new(monitor.x()?, monitor.y()?, width, height),
+            bounds: PhysicalRect::new(
+                (monitor.x()? as f32 * scale).round() as i32,
+                (monitor.y()? as f32 * scale).round() as i32,
+                width,
+                height,
+            ),
             dpi: (scale * 96.0).round() as u32,
             is_primary: monitor.is_primary()?,
         });
@@ -102,5 +110,17 @@ pub fn capture_window(id: i64) -> Result<CapturedFrame, CaptureError> {
     let mut bgra = vec![0u8; needed];
     copy_rgba_to_bgra(img.as_raw(), &mut bgra);
 
-    CapturedFrame::new(PhysicalRect::new(x, y, img_w, img_h), bgra).map_err(CaptureError::Core)
+    // 窗口几何是 point、图像是物理像素（Retina 上差一个缩放比），
+    // 用图像宽度 / 窗口宽度反推缩放比，把原点也换算到物理像素，保证 bounds 与像素尺寸一致。
+    let scale = (img_w as f32 / width as f32).max(1.0);
+    CapturedFrame::new(
+        PhysicalRect::new(
+            (x as f32 * scale).round() as i32,
+            (y as f32 * scale).round() as i32,
+            img_w,
+            img_h,
+        ),
+        bgra,
+    )
+    .map_err(CaptureError::Core)
 }

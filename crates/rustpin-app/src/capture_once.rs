@@ -352,6 +352,7 @@ fn start_overlay(config: &AppConfig, options: &CaptureOnceOptions) -> Result<Act
             return Err(EXIT_FAILED);
         }
     };
+    timing_mark("monitors_done");
     let snapshot = match capture_desktop(&monitors) {
         Ok(frame) => frame,
         Err(err) => {
@@ -359,13 +360,15 @@ fn start_overlay(config: &AppConfig, options: &CaptureOnceOptions) -> Result<Act
             return Err(EXIT_FAILED);
         }
     };
+    timing_mark("desktop_captured");
     let snap_windows = if options.snap_windows {
         enumerate_visible_windows(snapshot.bounds)
     } else {
         Vec::new()
     };
+    timing_mark("windows_enumerated");
 
-    ActiveOverlay::start(
+    let overlay = ActiveOverlay::start(
         monitors,
         snapshot,
         snap_windows,
@@ -391,7 +394,9 @@ fn start_overlay(config: &AppConfig, options: &CaptureOnceOptions) -> Result<Act
     .map_err(|err| {
         error!("capture-overlay 打开蒙层失败: {err}");
         EXIT_FAILED
-    })
+    })?;
+    timing_mark("overlay_started");
+    Ok(overlay)
 }
 
 fn outcome_rect(outcome: &CaptureOutcome) -> Option<PhysicalRect> {

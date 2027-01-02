@@ -110,6 +110,8 @@ fn acquire_single_instance(wait_for_handoff: bool) -> Result<SingleInstance, Pla
 }
 
 fn main() {
+    // macOS：先降级为无 Dock 图标的后台应用，避免启动瞬间在 Dock 里闪一个图标。
+    settings_ui::suppress_dock_icon_at_startup();
     logging::init_logging();
     enable_per_monitor_v2();
 

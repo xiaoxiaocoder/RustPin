@@ -3,7 +3,7 @@
 use std::sync::OnceLock;
 
 use slint::{Color, ComponentHandle};
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use tracing::warn;
 #[cfg(target_os = "windows")]
 use windows::Win32::Foundation::HWND;
@@ -57,10 +57,48 @@ pub(in crate::settings_ui) fn select_slint_backend() {
         }
     }
 
-    #[cfg(not(target_os = "windows"))]
-    set_renderer_summary("默认后端".into());
+    #[cfg(target_os = "macos")]
+    {
+        // macOS 必须显式把 winit 的激活策略定为 Accessory：winit 在
+        // applicationDidFinishLaunching 里发现进程没有 bundle（裸可执行文件）时会把策略设成
+        // Regular，截图时 Dock 就会冒出一个「exec」空白图标再消失。
+        // 顺带在这里指定软件渲染器：蒙层只画一张静态截图，软件渲染省掉 OpenGL 首帧编着色器。
+        use i_slint_backend_winit::winit::platform::macos::{
+            ActivationPolicy, EventLoopBuilderExtMacOS,
+        };
 
-    let _ = slint::BackendSelector::new().select();
+        let mut event_loop_builder = i_slint_backend_winit::winit::event_loop::EventLoop::<
+            i_slint_backend_winit::SlintEvent,
+        >::with_user_event();
+        event_loop_builder.with_activation_policy(ActivationPolicy::Accessory);
+        match i_slint_backend_winit::Backend::builder()
+            .with_event_loop_builder(event_loop_builder)
+            .with_renderer_name("software")
+            .build()
+        {
+            Ok(backend) => {
+                if let Err(err) = slint::platform::set_platform(Box::new(backend)) {
+                    warn!("安装 winit 平台失败，回退默认后端: {err}");
+                    set_renderer_summary("默认后端".into());
+                    let _ = slint::BackendSelector::new().select();
+                } else {
+                    set_renderer_summary("software（winit + Accessory）".into());
+                }
+            }
+            Err(err) => {
+                warn!("winit 后端构建失败，回退默认后端: {err}");
+                set_renderer_summary("默认后端".into());
+                let _ = slint::BackendSelector::new().select();
+            }
+        }
+        return;
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        set_renderer_summary("默认后端".into());
+        let _ = slint::BackendSelector::new().select();
+    }
 }
 
 #[cfg(any(target_os = "windows", test))]

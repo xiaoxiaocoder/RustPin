@@ -221,19 +221,31 @@ pub fn capture_region(bounds: PhysicalRect) -> Result<CapturedFrame, CaptureErro
     }
 }
 
+/// 收集与 `target` 相交的显示器。
+///
+/// `xcap` 在 macOS 上按 **point** 报显示器几何、却按 **物理像素** 返回图像
+/// （Retina 屏 1440×900 pt → 2880×1800 px），这里统一换算成物理像素坐标，
+/// 与本 crate 的 `PhysicalRect` 语义（以及 Windows 侧）对齐。
+///
+/// 注意：多显示器混用不同缩放比时，各屏原点按自身缩放比换算可能出现重叠，
+/// 需要全局缩放基准；当前按单屏/同缩放比场景实现。
 #[cfg(not(target_os = "windows"))]
 fn collect_intersecting_monitors(target: PhysicalRect) -> Result<Vec<CachedMonitor>, CaptureError> {
     let all = Monitor::all()?;
     let mut out = Vec::new();
     for monitor in all {
-        let x = monitor.x()?;
-        let y = monitor.y()?;
+        let scale = monitor.scale_factor().unwrap_or(1.0).max(1.0);
         let width = monitor.width()?;
         let height = monitor.height()?;
         if width == 0 || height == 0 {
             continue;
         }
-        let bounds = PhysicalRect::new(x, y, width, height);
+        let bounds = PhysicalRect::new(
+            (monitor.x()? as f32 * scale).round() as i32,
+            (monitor.y()? as f32 * scale).round() as i32,
+            (width as f32 * scale).round() as u32,
+            (height as f32 * scale).round() as u32,
+        );
         if intersect_rect(bounds, target).is_some() {
             out.push(CachedMonitor { monitor, bounds });
         }
@@ -241,6 +253,11 @@ fn collect_intersecting_monitors(target: PhysicalRect) -> Result<Vec<CachedMonit
     Ok(out)
 }
 
+/// 把各显示器画面按物理像素坐标裁剪拼接进目标帧。
+///
+/// 一律走 `capture_image()`（拿到显示器原生分辨率的整屏图，macOS 即 Retina 物理像素），
+/// 再按 `PhysicalRect` 的物理坐标自己裁剪：`xcap` 的 `capture_region` 以 point 为单位，
+/// 直接喂物理像素会把 Retina 上的抓屏尺寸与偏移都算错。
 #[cfg(not(target_os = "windows"))]
 fn capture_monitors_into(
     monitors: &[CachedMonitor],
@@ -249,53 +266,28 @@ fn capture_monitors_into(
 ) -> Result<(), CaptureError> {
     let dst_w = target.width as usize;
     let dst_h = target.height as usize;
-
-    // 单屏且完全覆盖目标区域时直接零二次缓冲写入
-    if monitors.len() == 1 {
-        let m = &monitors[0];
-        if let Some(inter) = intersect_rect(m.bounds, target) {
-            if inter == target {
-                let rel_x = (target.x - m.bounds.x).max(0) as u32;
-                let rel_y = (target.y - m.bounds.y).max(0) as u32;
-                let img = if inter == m.bounds {
-                    m.monitor.capture_image()?
-                } else {
-                    m.monitor
-                        .capture_region(rel_x, rel_y, target.width, target.height)?
-                };
-                let src = img.as_raw();
-                let src_w = img.width() as usize;
-                let src_h = img.height() as usize;
-                if src_w == dst_w && src_h == dst_h && src.len() == dst_bgra.len() {
-                    copy_rgba_to_bgra(src, dst_bgra);
-                    return Ok(());
-                }
-                dst_bgra.fill(0);
-                blit_rgba_to_bgra(src, src_w, src_h, dst_bgra, dst_w, dst_h, 0, 0);
-                return Ok(());
-            }
-        }
-    }
-
     dst_bgra.fill(0);
     for m in monitors {
         let Some(inter) = intersect_rect(m.bounds, target) else {
             continue;
         };
-        let rel_x = (inter.x - m.bounds.x).max(0) as u32;
-        let rel_y = (inter.y - m.bounds.y).max(0) as u32;
-        let img = if inter == m.bounds {
-            m.monitor.capture_image()?
-        } else {
-            m.monitor
-                .capture_region(rel_x, rel_y, inter.width, inter.height)?
-        };
+        let img = m.monitor.capture_image()?;
+        let (src_w, src_h) = (img.width() as usize, img.height() as usize);
+        let src_x = (inter.x - m.bounds.x).max(0) as usize;
+        let src_y = (inter.y - m.bounds.y).max(0) as usize;
+        if src_x >= src_w || src_y >= src_h {
+            continue;
+        }
         let dst_x = (inter.x - target.x).max(0) as usize;
         let dst_y = (inter.y - target.y).max(0) as usize;
-        blit_rgba_to_bgra(
+        blit_rgba_crop_to_bgra(
             img.as_raw(),
-            img.width() as usize,
-            img.height() as usize,
+            src_w,
+            src_h,
+            src_x,
+            src_y,
+            inter.width as usize,
+            inter.height as usize,
             dst_bgra,
             dst_w,
             dst_h,
@@ -355,13 +347,38 @@ fn blit_rgba_to_bgra(
     dst_x: usize,
     dst_y: usize,
 ) {
-    if dst_x >= dst_w || dst_y >= dst_h {
+    blit_rgba_crop_to_bgra(
+        src, src_w, src_h, 0, 0, src_w, src_h, dst, dst_w, dst_h, dst_x, dst_y,
+    );
+}
+
+/// 从源 RGBA 整图的 `(src_x, src_y)` 处裁 `crop_w × crop_h`，转换 BGRA 后写到目标帧 `(dst_x, dst_y)`。
+#[cfg(not(target_os = "windows"))]
+#[allow(clippy::too_many_arguments)]
+fn blit_rgba_crop_to_bgra(
+    src: &[u8],
+    src_w: usize,
+    src_h: usize,
+    src_x: usize,
+    src_y: usize,
+    crop_w: usize,
+    crop_h: usize,
+    dst: &mut [u8],
+    dst_w: usize,
+    dst_h: usize,
+    dst_x: usize,
+    dst_y: usize,
+) {
+    if src_x >= src_w || src_y >= src_h || dst_x >= dst_w || dst_y >= dst_h {
         return;
     }
-    let copy_w = src_w.min(dst_w - dst_x);
-    let copy_h = src_h.min(dst_h - dst_y);
+    let copy_w = crop_w.min(src_w - src_x).min(dst_w - dst_x);
+    let copy_h = crop_h.min(src_h - src_y).min(dst_h - dst_y);
+    if copy_w == 0 || copy_h == 0 {
+        return;
+    }
     for row in 0..copy_h {
-        let src_start = row * src_w * 4;
+        let src_start = ((src_y + row) * src_w + src_x) * 4;
         let dst_start = ((dst_y + row) * dst_w + dst_x) * 4;
         let len = copy_w * 4;
         if src_start + len <= src.len() && dst_start + len <= dst.len() {

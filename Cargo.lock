@@ -4543,6 +4543,10 @@ dependencies = [
 name = "rustpin-app"
 version = "1.0.1"
 dependencies = [
+ "i-slint-backend-winit",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "parley",
  "png",
  "raw-window-handle",
@@ -4609,6 +4613,8 @@ name = "rustpin-platform"
 version = "1.0.1"
 dependencies = [
  "arboard",
+ "core-foundation 0.9.4",
+ "core-graphics",
  "global-hotkey",
  "libc",
  "rfd",
